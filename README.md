@@ -40,12 +40,25 @@
 
 *(注：桌面端油猴首次运行下载时，若弹出“脚本试图访问跨域资源”安全提示，请选择 **“总是允许所有域名”**。)*
 
-## 使用方法
+## 使用方法 (Usage Guide)
 
-1. 打开上述任意支持的网站（画师主页、帖子详情页或信息流）。
-2. 点击左下角悬浮面板上的 **【▶ 开始抓取】**（面板支持长按任意空白处拖动位置）。
-3. 向下滑动页面或点击下一页加载作品，脚本会自动嗅探并后台并发缓存原图。
-4. 抓取完成后，点击 **【打包下载 ZIP】** 即可将所有原图与链接清单一键导出到本地，导出后自动释放内存。
+### 1. 基础操作流程
+1. 打开支持的任意网站（画师主页、帖子详情页或信息流）。
+2. 点击左下角悬浮面板上的 **【▶ 开始抓取】** 按钮（长按面板空白处可自由拖动位置）。
+3. **信息流平台（X / Bluesky / DeviantArt / Tumblr）**：需要**手动慢慢向下滑动页面**，让屏幕里的作品卡片逐步加载出来；滑到哪、脚本就会自动嗅探并后台并发缓存原图与视频。
+4. **Pixiv 画师主页与多图分页（重要注意事项）**：
+   * 进入画师主页第 1 页并点击 **【▶ 开始抓取】** 后，请**耐心等待当前页抓取完成**（观察悬浮窗右上角，当 **`发现: X | 已存: Y` 的两个数字相等**、且状态提示“当前已全部缓存”时），再手动点击底部的 **“下一页”** 继续抓取。
+   * **防丢图提示**：如果点击“下一页”时触发了浏览器整页刷新，内存中的临时缓存会被浏览器清空；因此建议**每抓完一两页（或接近 200MB 上限时）就先点一次【打包下载 ZIP】导出到本地**，再继续翻页。
+5. 全部抓取完成后，点击 **【打包下载 ZIP】** 即可将所有原图、视频及原图直链清单（`.txt`）一键导出到本地，导出后会自动清空内存缓存。
+
+---
+
+### Usage Guide (English)
+1. Open any supported website (artist profile, post page, or feed) and tap **【▶ 开始抓取】** on the floating panel (drag the panel to reposition).
+2. **Feed-based Platforms (X, Bluesky, DeviantArt, Tumblr)**: **Manually scroll down** slowly to load more posts; the script automatically detects and caches original media as you scroll.
+3. **Pixiv Pagination Tip**: On Pixiv artist pages, **wait until the current page finishes caching** (when the `Found` and `Saved` counts match) before clicking **Next Page**. If your browser performs a full page reload when switching pages, **export the ZIP first** so in-memory files are not cleared.
+4. Tap **【打包下载 ZIP】** to download everything in a single `.zip` archive (including a manifest `.txt` of all original URLs). Memory is automatically freed after export.
+
 
 ## 免责声明
 
