@@ -36,7 +36,7 @@
 ### 2. 安装脚本
 安装好上述浏览器或扩展后，直接点击下方链接即可触发自动安装：
 
-👉 **[点击一键安装 web-media-zipper.user.js](https://githubusercontent.com/Hinaaa4gh/web-media-zipsaver/main/wms_via.user.js)**
+👉 **[点击一键安装 web-media-zipper.user.js](https://raw.githubusercontent.com/Hinaaa4gh/web-media-zipsaver/main/wms_via.user.js)**
 
 *(注：桌面端油猴首次运行下载时，若弹出“脚本试图访问跨域资源”安全提示，请选择 **“总是允许所有域名”**。)*
 
