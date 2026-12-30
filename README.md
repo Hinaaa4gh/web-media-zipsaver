@@ -63,3 +63,7 @@
 * **独立文件提交规范（重要）**：为确保 **Via 浏览器版本**的纯净与稳定，避免因引入高级特性导致 Via 无法运行，**请勿直接修改原 Via 版主文件**。
 * **如何提交油猴增强版**：如果你希望适配桌面端油猴的高级特性或补全更多功能，请在提交 Pull Request 时**新建一个独立的脚本文件**（例如命名为 `web-media-zipper-tm.user.js`），让「Via 原版」与「油猴独立版」各自维护、互不干扰。
 
+## 开发说明 (Development Note)
+
+* **AI 辅助开发**：本项目代码在设计与编写过程中使用了 AI 辅助生成与重构（Vibe Coding），核心逻辑已在 Android Via 浏览器中实测通过。如果代码中存在可优化的写法或边界情况，欢迎提交 Issue 或独立脚本文件进行改进。
+* **AI-Assisted Development**: This project was designed and built with AI assistance, and its core features have been tested on Via Browser (Android). Feel free to open an issue or submit a standalone script file for improvements.
