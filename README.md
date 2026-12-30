@@ -77,7 +77,7 @@
 
 * 本项目仅供个人学习前端技术与合法备份个人公开浏览的媒体资料使用，**不包含任何绕过付费墙、订阅限制或破解加密内容的功能**。
 * 请尊重画师与创作者的版权，切勿将下载的素材用于任何商业用途或未经授权的二次分发。
-* 个人自用脚本开源备份，随缘维护，不保证长期适配所有网站的前端改版。
+* 个人自用脚本开源备份，随缘维护，不保证长期适配所有网站的前端改版，有急切更新需求者请自行fork并更改。
 
 ### Compliance & Disclaimer (English)
 * **No Paywall Bypass**: This script is strictly a client-side browser helper tool. It **does NOT contain any paywall bypass, subscription cracking, DRM decryption, or unauthorized access features**. It only archives media that is already legitimately loaded and visible in your own browser session.
