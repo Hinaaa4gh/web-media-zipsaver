@@ -2,7 +2,7 @@
 
 轻量级全平台原图与视频打包脚本 (X/Twitter, Bluesky, Pixiv, DeviantArt, Tumblr)，支持 Via 浏览器与油猴扩展，内置原生跨域抓取与本地 ZIP 打包。Lightweight UserScript to batch-save original images &amp; videos as a local ZIP.
 
-# Web Media Zipper (全平台原图与视频打包脚本)
+# Web Media Zipsaver (全平台原图与视频打包脚本)
 
 一款零外部依赖的轻量级用户脚本（UserScript），支持在手机端与桌面端浏览器中直接抓取 **X (Twitter)、Bluesky、Pixiv、DeviantArt、Tumblr** 五大平台的无损原图与视频，并在本地内存实时打包为 `.zip` 压缩包导出（附带完整的原图直链清单）。
 
@@ -48,7 +48,8 @@
 ### 2. 安装脚本
 安装好上述浏览器或扩展后，直接点击下方链接即可触发自动安装：
 
-# 👉 **[点击一键安装 web-media-zipper.user.js](https://raw.githubusercontent.com/Hinaaa4gh/web-media-zipsaver/main/wms_via.user.js)**
+# 👉 **[点击此处一键安装 Via 版](https://raw.githubusercontent.com/Hinaaa4gh/web-media-zipsaver/main/wms_via.user.js)**
+# 👉 **[点击此处一键安装油猴版（不支持 Via ）](https://raw.githubusercontent.com/Hinaaa4gh/web-media-zipsaver/main/wms_tm.user.js)**
 
 *(注：桌面端油猴首次运行下载时，若弹出“脚本试图访问跨域资源”安全提示，请选择 **“总是允许所有域名”**。)*
 
@@ -86,7 +87,6 @@
 
 * **开发基准说明**：本项目最初完全基于 **Android Via 浏览器**的内置脚本环境编写与测试，为了兼顾手机端轻量化与兼容，未引入部分桌面端油猴（Tampermonkey / Violentmonkey）的专属高级 API，部分功能也可能未按完整油猴标准写全。
 * **独立文件提交规范（重要）**：为确保 **Via 浏览器版本**的纯净与稳定，避免因引入高级特性导致 Via 无法运行，**请勿直接修改原 Via 版主文件**。
-* **如何提交油猴增强版**：如果你希望适配桌面端油猴的高级特性或补全更多功能，请在提交 Pull Request 时**新建一个独立的脚本文件**（例如命名为 `web-media-zipper-tm.user.js`），让「Via 原版」与「油猴独立版」各自维护、互不干扰。
 
 ## 开发说明 (Development Note)
 
