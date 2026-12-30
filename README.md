@@ -6,6 +6,10 @@
 
 一款零外部依赖的轻量级用户脚本（UserScript），支持在手机端与桌面端浏览器中直接抓取 **X (Twitter)、Bluesky、Pixiv、DeviantArt、Tumblr** 五大平台的无损原图与视频，并在本地内存实时打包为 `.zip` 压缩包导出（附带完整的原图直链清单）。
 
+![License](https://shields.io)
+![PRs](https://shields.io)
+![Platform](https://shields.io)
+
 ## 核心特性
 
 * **五合一全平台自动识别**：单个脚本同时适配 X (Twitter)、Bluesky、Pixiv、DeviantArt、Tumblr，打开对应站点自动切换专属品牌主题悬浮面板。
