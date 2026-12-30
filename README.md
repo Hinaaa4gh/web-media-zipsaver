@@ -1,2 +1,54 @@
 # web-media-zipsaver
+
 轻量级全平台原图与视频打包脚本 (X/Twitter, Bluesky, Pixiv, DeviantArt, Tumblr)，支持 Via 浏览器与油猴扩展，内置原生跨域抓取与本地 ZIP 打包。Lightweight UserScript to batch-save original images &amp; videos as a local ZIP.
+
+# Web Media Zipper (全平台原图与视频打包脚本)
+
+一款零外部依赖的轻量级用户脚本（UserScript），支持在手机端与桌面端浏览器中直接抓取 **X (Twitter)、Bluesky、Pixiv、DeviantArt、Tumblr** 五大平台的无损原图与视频，并在本地内存实时打包为 `.zip` 压缩包导出（附带完整的原图直链清单）。
+
+## 核心特性
+
+* **五合一全平台自动识别**：单个脚本同时适配 X (Twitter)、Bluesky、Pixiv、DeviantArt、Tumblr，打开对应站点自动切换专属品牌主题悬浮面板。
+* **原生跨域特权直连**：基于标准 `GM_xmlhttpRequest` 接口直接拉取原始媒体二进制数据，自动补全各平台 `Referer` 防盗链请求头，无需依赖第三方镜像站。
+* **所见即所得 + 增量归档**：
+  * 自动升级原图参数（如 X 的 `name=orig`、Bluesky 的 `feed_fullsize`、Pixiv 的 `/img-original/`、DeviantArt 剥离缩放参数、Tumblr 升级 `s2048x3072`）。
+  * 支持同一画师/博主主页下翻页增量追加，自动去重，离开当前画师时自动清空旧缓存。
+* **纯 JS 本地 ZIP 打包**：内置零依赖 CRC32 校验与 ZIP 打包引擎，导出时自动按画师建立文件夹，并附带 `_爬取链接清单.txt`。
+* **内存防闪退保护**：默认开启 200MB 内存上限熔断机制，防止手机浏览器批量收图时因内存溢出闪退（支持手动解除限制）。
+
+## 支持平台与抓取范围
+
+| 平台 | 支持域名 | 支持媒体类型 | 画质策略 |
+| :--- | :--- | :--- | :--- |
+| **X (Twitter)** | `x.com` / `twitter.com` | 图片、MP4 视频 | 自动升级 `name=orig` 原图 |
+| **Bluesky** | `bsky.app` | 图片、视频封面 | 自动升级 `feed_fullsize` 原图 |
+| **Pixiv** | `pixiv.net` / `sketch.pixiv.net` | 单图、多图、漫画、Sketch | 接口拉取 `/img-original/` 原图（自动回退高清大图） |
+| **DeviantArt** | `deviantart.com` | 插画、GIF 动图 | 剥离 `/v1/fill/` 参数还原无损原图 |
+| **Tumblr** | `tumblr.com` / `*.tumblr.com` | 图片、GIF、MP4 视频 | 优先尝试 `s2048x3072` / `_1280` 最高清版本 |
+
+## 一键安装
+
+### 1. 环境准备
+* **Android 手机端**：推荐使用 **Via 浏览器**（自带脚本引擎），或 **狐猴浏览器 / Edge / Firefox** + **Tampermonkey（篡改猴）**。
+* **iOS 手机端**：Safari + **Userscripts** 或 **Stay**。
+* **电脑端**：Chrome / Edge / Firefox + **Tampermonkey（篡改猴）** 或 **Violentmonkey（暴力猴）**。
+
+### 2. 安装脚本
+安装好上述浏览器或扩展后，直接点击下方链接即可触发自动安装：
+
+👉 **[点击一键安装 web-media-zipper.user.js](https://githubusercontent.com)**
+
+*(注：桌面端油猴首次运行下载时，若弹出“脚本试图访问跨域资源”安全提示，请选择 **“总是允许所有域名”**。)*
+
+## 使用方法
+
+1. 打开上述任意支持的网站（画师主页、帖子详情页或信息流）。
+2. 点击左下角悬浮面板上的 **【▶ 开始抓取】**（面板支持长按任意空白处拖动位置）。
+3. 向下滑动页面或点击下一页加载作品，脚本会自动嗅探并后台并发缓存原图。
+4. 抓取完成后，点击 **【打包下载 ZIP】** 即可将所有原图与链接清单一键导出到本地，导出后自动释放内存。
+
+## 免责声明
+
+* 本项目仅供个人学习前端技术与合法备份个人公开浏览的媒体资料使用，**不包含任何绕过付费墙、订阅限制或破解加密内容的功能**。
+* 请尊重画师与创作者的版权，切勿将下载的素材用于任何商业用途或未经授权的二次分发。
+* 个人自用脚本开源备份，随缘维护，不保证长期适配所有网站的前端改版。
