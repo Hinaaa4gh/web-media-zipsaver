@@ -8,8 +8,8 @@
 // @match        https://*/*
 // @grant        GM_xmlhttpRequest
 // @connect      *
-// @updateURL    https://githubusercontent.com/Hinaaa4gh/web-media-zipsaver/main/wms_via.user.js
-// @downloadURL  https://githubusercontent.com/Hinaaa4gh/web-media-zipsaver/main/wms_via.user.js
+// @updateURL    https://raw.githubusercontent.com/Hinaaa4gh/web-media-zipsaver/main/wms_via.user.js
+// @downloadURL  https://raw.githubusercontent.com/Hinaaa4gh/web-media-zipsaver/main/wms_via.user.js
 // ==/UserScript==
 
 (function() {
