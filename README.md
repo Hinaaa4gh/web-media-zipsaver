@@ -6,9 +6,9 @@
 
 一款零外部依赖的轻量级用户脚本（UserScript），支持在手机端与桌面端浏览器中直接抓取 **X (Twitter)、Bluesky、Pixiv、DeviantArt、Tumblr** 五大平台的无损原图与视频，并在本地内存实时打包为 `.zip` 压缩包导出（附带完整的原图直链清单）。
 
-![License](https://shields.io/License-GPLv2-blue.svg)
-![PRs](https://shields.io/PRs-welcome-brightgreen.svg)
-![Platform](https://shields.io/Platform-Via%20%7C%20Tampermonkey-brightgreen.svg)
+![License](https://img.shields.io/badge/License-GPLv2-blue.svg)
+![PRs](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)
+![Platform](https://img.shields.io/badge/Platform-Via%20%7C%20Tampermonkey-brightgreen.svg)
 
 ## 核心特性
 
