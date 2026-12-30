@@ -53,6 +53,10 @@
 * 请尊重画师与创作者的版权，切勿将下载的素材用于任何商业用途或未经授权的二次分发。
 * 个人自用脚本开源备份，随缘维护，不保证长期适配所有网站的前端改版。
 
+### Compliance & Disclaimer (English)
+* **No Paywall Bypass**: This script is strictly a client-side browser helper tool. It **does NOT contain any paywall bypass, subscription cracking, DRM decryption, or unauthorized access features**. It only archives media that is already legitimately loaded and visible in your own browser session.
+* **Personal Use Only**: Intended solely for personal study and local backup of publicly accessible media. Users are responsible for complying with the respective platforms' Terms of Service and respecting creators' copyrights.
+
 ## 兼容性与贡献规范 (Via 与油猴独立维护)
 
 * **开发基准说明**：本项目最初完全基于 **Android Via 浏览器**的内置脚本环境编写与测试，为了兼顾手机端轻量化与兼容，未引入部分桌面端油猴（Tampermonkey / Violentmonkey）的专属高级 API，部分功能也可能未按完整油猴标准写全。
