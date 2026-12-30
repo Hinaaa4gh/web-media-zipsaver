@@ -26,6 +26,12 @@
 | **DeviantArt** | `deviantart.com` | 插画、GIF 动图 | 剥离 `/v1/fill/` 参数还原无损原图 |
 | **Tumblr** | `tumblr.com` / `*.tumblr.com` | 图片、GIF、MP4 视频 | 优先尝试 `s2048x3072` / `_1280` 最高清版本 |
 
+### 版本兼容性要求 (Version Requirement)
+
+* **实测基准版本**：本脚本仅在 **Via 浏览器 7.6.1**（Android）环境下完整实测通过。
+* **最低版本限制**：**请勿在 Via 6.0 以下的旧版本中使用**（早期 5.x/4.x 旧版本 Via 缺乏完整的 `GM_xmlhttpRequest` 跨域接口或存在兼容差异，可能导致脚本无法下载原图或直接报错）。
+* **其他环境**：桌面端及手机端扩展（如 Tampermonkey / Violentmonkey）通常可正常兼容运行。
+
 ## 一键安装
 
 ### 1. 环境准备
