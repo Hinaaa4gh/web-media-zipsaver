@@ -34,22 +34,22 @@
 ### **Via 版：**
 * **实测基准版本**：本脚本仅在 **Via 浏览器 7.6.1**（Android）环境下完整实测通过。
 * **最低版本限制**：**请勿在 Via 6.0 以下的旧版本中使用**（早期 5.x/4.x 旧版本 Via 缺乏完整的 `GM_xmlhttpRequest` 跨域接口或存在兼容差异，可能导致脚本无法下载原图或直接报错）。
-* **其他环境**：桌面端及手机端扩展（如 Tampermonkey / Violentmonkey）通常可正常兼容运行。
+* **其他环境**：桌面端、 Android 端以及 iPhone 端扩展（如 Tampermonkey / Violentmonkey）通常可正常兼容运行。
 ### **tm（油猴）版：**
-* **版本限制：** 仅推荐在支持完整油猴的浏览器使用，不适配于 Via 浏览器。在 ViaX 7.7.0 测试通过。
+* **版本限制：** 仅推荐在支持完整油猴的浏览器使用，不适配于 Via 浏览器。在 X 浏览器（版本 5.7.0 ）测试通过。
 
 ## 一键安装
 
 ### 1. 环境准备
-* **Android 手机端**：推荐使用 **Via 浏览器**（自带脚本引擎），或 **狐猴浏览器 / Edge / Firefox** + **Tampermonkey（篡改猴）**。
+* **Android 手机端**：推荐使用 **X 浏览器 / 狐猴浏览器 / Edge / Firefox** + **Tampermonkey（篡改猴）**。也可使用 **Via 浏览器**，但是功能因为适配有所阉割。
 * **iOS 手机端**：Safari + **Userscripts** 或 **Stay**。
 * **电脑端**：Chrome / Edge / Firefox + **Tampermonkey（篡改猴）** 或 **Violentmonkey（暴力猴）**。
 
 ### 2. 安装脚本
 安装好上述浏览器或扩展后，直接点击下方链接即可触发自动安装：
 
-# 👉 **[点击此处一键安装 Via 版](https://raw.githubusercontent.com/Hinaaa4gh/web-media-zipsaver/main/wms_via.user.js)**
-# 👉 **[点击此处一键安装油猴版（不支持 Via ）](https://raw.githubusercontent.com/Hinaaa4gh/web-media-zipsaver/main/wms_tm.user.js)**
+# 👉 **[点击此处一键安装 Via / iPhone 等平台兼容版](https://raw.githubusercontent.com/Hinaaa4gh/web-media-zipsaver/main/wms_via.user.js)**
+# 👉 **[点击此处一键安装油猴版（仅支持带完整油猴的浏览器）](https://raw.githubusercontent.com/Hinaaa4gh/web-media-zipsaver/main/wms_tm.user.js)**
 
 *(注：桌面端油猴首次运行下载时，若弹出“脚本试图访问跨域资源”安全提示，请选择 **“总是允许所有域名”**。)*
 
@@ -86,7 +86,7 @@
 ## 兼容性与贡献规范 (Via 与油猴独立维护)
 
 * **开发基准说明**：本项目最初完全基于 **Android Via 浏览器**的内置脚本环境编写与测试，为了兼顾手机端轻量化与兼容，未引入部分桌面端油猴（Tampermonkey / Violentmonkey）的专属高级 API，部分功能也可能未按完整油猴标准写全。
-* **独立文件提交规范（重要）**：为确保 **Via 浏览器版本**的纯净与稳定，避免因引入高级特性导致 Via 无法运行，**请勿直接修改原 Via 版主文件**。
+* **独立文件提交规范（重要）**：为确保 **Via 浏览器版本**的纯净与稳定，避免因引入高级特性导致 Via 无法运行，**请基于 Via 和 iPhone 等带有非完整油猴扩展的浏览器进行开发**。
 
 ## 开发说明 (Development Note)
 
