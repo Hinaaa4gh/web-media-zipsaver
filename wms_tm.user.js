@@ -19,6 +19,7 @@
 // @match        *://*.tumblr.com/*
 // @grant        GM_xmlhttpRequest
 // @connect      *
+// @license      GPL-2.0-only
 // @updateURL    https://raw.githubusercontent.com/Hinaaa4gh/web-media-zipsaver/main/wms_tm.user.js
 // @downloadURL  https://raw.githubusercontent.com/Hinaaa4gh/web-media-zipsaver/main/wms_tm.user.js
 // ==/UserScript==
