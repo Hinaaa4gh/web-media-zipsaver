@@ -1,7 +1,7 @@
 // ==UserScript==
-// @name         Web Media Zipper (五合一原图与视频保存脚本 - Via版)
-// @namespace    web_media_zipsaver_via
-// @version      1.0.0
+// @name         Web Media Zipper (五合一原图与视频保存脚本 - 油猴版)
+// @namespace    web_media_zipsaver_tm
+// @version      1.0.1
 // @description  支持 X(Twitter)、Bluesky、Pixiv、DeviantArt、Tumblr 五大平台原画图片与视频抓取并本地打包 ZIP
 // @author       Hinaaa4gh
 // @run-at       document-end
