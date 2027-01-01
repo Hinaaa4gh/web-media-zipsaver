@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Web Media Zipper (原图与视频保存脚本 - 油猴版)
 // @namespace    web_media_zipsaver_tm
-// @version      1.3.0
-// @description  支持 X、Bluesky、Pixiv、DeviantArt、Tumblr、Danbooru。X 和 Bluesky 的 H.264 播放列表会在本地拼成 MP4。Danbooru 整页会逐条看来源，原图最多试 3 次
+// @version      1.1.0
+// @description  支持 X、Bluesky、Pixiv、DeviantArt、Tumblr。X 和 Bluesky 的 H.264 播放列表会在本地拼成 MP4
 // @author       Hinaaa4gh
 // @run-at       document-end
 // @match        *://x.com/*
@@ -17,8 +17,6 @@
 // @match        *://*.pixiv.net/*
 // @match        *://tumblr.com/*
 // @match        *://*.tumblr.com/*
-// @match        *://danbooru.donmai.us/*
-// @match        *://*.danbooru.donmai.us/*
 // @grant        GM_xmlhttpRequest
 // @grant        unsafeWindow
 // @connect      *
@@ -47,9 +45,7 @@
     pxSketch: 'img-sketch.pixiv.net',
     tm: 'tumblr.com',
     tmWww: 'www.tumblr.com',
-    tmCdn: 'media.tumblr.com',
-    dbo: 'danbooru.donmai.us',
-    dboCdn: 'cdn.donmai.us'
+    tmCdn: 'media.tumblr.com'
   };
 
   function detectSite() {
@@ -68,11 +64,6 @@
     if (host === DOMAINS.tm || host.endsWith('.' + DOMAINS.tm)) {
       return { id: 'tumblr', name: 'Tumblr', color: '#00b8ff', bg: '#001935', border: '#2b4c73', referer: 'https://' + DOMAINS.tmWww + '/' };
     }
-    /* DBO_SITE_START */
-    if (host === DOMAINS.dbo || host.endsWith('.' + DOMAINS.dbo)) {
-      return { id: 'danbooru', name: 'Danbooru', color: '#0075f2', bg: '#1b1f24', border: '#334155', referer: 'https://' + DOMAINS.dbo + '/' };
-    }
-    /* DBO_SITE_END */
     return null;
   }
 
@@ -106,6 +97,8 @@
   let askingMemory = false;
   let askingRetry = false;
   let zipping = false;
+  let zipMsgLock = false;
+  let pendingZip = null;
   let totalCachedBytes = 0;
   let sessionEpoch = 0;
   let lastPath = location.pathname + location.search;
@@ -124,10 +117,6 @@
   let dragSX = 0, dragSY = 0, dragL = 0, dragT = 0;
   let docDragBound = false;
   let hlsBusy = false;
-  let dboSticky = 'dbo_browse';
-  let dboFolder = 'Danbooru';
-  const dboJobs = new Map();
-  const dboEpochSeen = new Map();
 
   function sleep(ms) {
     return new Promise(function(resolve) { setTimeout(resolve, ms); });
@@ -190,7 +179,6 @@
       if (h.indexOf('bsky.app') !== -1) return 'https://' + DOMAINS.bsky + '/';
       if (h.indexOf('wixmp.com') !== -1 || h.indexOf('deviantart') !== -1) return 'https://www.' + DOMAINS.da + '/';
       if (h.indexOf('tumblr.com') !== -1) return 'https://' + DOMAINS.tmWww + '/';
-      if (h === 'danbooru.donmai.us' || h === 'cdn.donmai.us' || h.endsWith('.donmai.us')) return 'https://danbooru.donmai.us/';
     } catch (e) {}
     return SITE.referer;
   }
@@ -229,18 +217,6 @@
       if (parts[0] === 'blog' && parts[1]) return 'tm_' + parts[1].toLowerCase();
       if (parts[0] && reserved.indexOf(parts[0].toLowerCase()) === -1) return 'tm_' + parts[0].toLowerCase();
       return 'tm_feed';
-    }
-    if (SITE.id === 'danbooru') {
-      const tags = (new URLSearchParams(location.search).get('tags') || '').toLowerCase().replace(/\s+/g, ' ').trim();
-      const pool = p.match(/\/pools\/(\d+)/);
-      if (pool) {
-        dboSticky = 'dbo_pool_' + pool[1];
-        dboFolder = 'pool_' + pool[1];
-      } else if (tags) {
-        dboSticky = 'dbo_q_' + tags.slice(0, 140);
-        dboFolder = tags.slice(0, 60);
-      }
-      return dboSticky;
     }
     return 'default_feed';
   }
@@ -292,7 +268,6 @@
       const key = getOwnerKey();
       return key.startsWith('tm_') && key !== 'tm_feed' ? safeName(key.slice(3)) : 'Tumblr_Feed';
     }
-    if (SITE.id === 'danbooru') return safeName(dboFolder || 'Danbooru');
     return 'Media_Feed';
   }
 
@@ -416,14 +391,6 @@ var __privateSet = (obj, member, value, setter) => {
   setter ? setter.call(obj, value) : member.set(obj, value);
   return value;
 };
-var __privateWrapper = (obj, member, setter, getter) => ({
-  set _(value) {
-    __privateSet(obj, member, value, setter);
-  },
-  get _() {
-    return __privateGet(obj, member, getter);
-  }
-});
 var __privateMethod = (obj, member, method) => {
   __accessCheck(obj, member, "access private method");
   return method;
@@ -574,10 +541,9 @@ var ftyp = (details) => {
 };
 var mdat = (reserveLargeSize) => ({ type: "mdat", largeSize: reserveLargeSize });
 var free = (size) => ({ type: "free", size });
-var moov = (tracks, creationTime, fragmented = false) => box("moov", null, [
+var moov = (tracks, creationTime) => box("moov", null, [
   mvhd(creationTime, tracks),
-  ...tracks.map((x) => trak(x, creationTime)),
-  fragmented ? mvex(tracks) : null
+  ...tracks.map((x) => trak(x, creationTime))
 ]);
 var mvhd = (creationTime, tracks) => {
   let duration = intoTimescale(Math.max(
@@ -787,100 +753,12 @@ var videoSampleDescription = (compressionType, track) => box(compressionType, [
   i16(65535)
   // Pre-defined
 ], [
-  VIDEO_CODEC_TO_CONFIGURATION_BOX[track.info.codec](track),
-  track.info.decoderConfig.colorSpace ? colr(track) : null
-]);
-var COLOR_PRIMARIES_MAP = {
-  "bt709": 1,
-  // ITU-R BT.709
-  "bt470bg": 5,
-  // ITU-R BT.470BG
-  "smpte170m": 6
-  // ITU-R BT.601 525 - SMPTE 170M
-};
-var TRANSFER_CHARACTERISTICS_MAP = {
-  "bt709": 1,
-  // ITU-R BT.709
-  "smpte170m": 6,
-  // SMPTE 170M
-  "iec61966-2-1": 13
-  // IEC 61966-2-1
-};
-var MATRIX_COEFFICIENTS_MAP = {
-  "rgb": 0,
-  // Identity
-  "bt709": 1,
-  // ITU-R BT.709
-  "bt470bg": 5,
-  // ITU-R BT.470BG
-  "smpte170m": 6
-  // SMPTE 170M
-};
-var colr = (track) => box("colr", [
-  ascii("nclx"),
-  // Colour type
-  u16(COLOR_PRIMARIES_MAP[track.info.decoderConfig.colorSpace.primaries]),
-  // Colour primaries
-  u16(TRANSFER_CHARACTERISTICS_MAP[track.info.decoderConfig.colorSpace.transfer]),
-  // Transfer characteristics
-  u16(MATRIX_COEFFICIENTS_MAP[track.info.decoderConfig.colorSpace.matrix]),
-  // Matrix coefficients
-  u8((track.info.decoderConfig.colorSpace.fullRange ? 1 : 0) << 7)
-  // Full range flag
+  VIDEO_CODEC_TO_CONFIGURATION_BOX[track.info.codec](track)
 ]);
 var avcC = (track) => track.info.decoderConfig && box("avcC", [
   // For AVC, description is an AVCDecoderConfigurationRecord, so nothing else to do here
   ...new Uint8Array(track.info.decoderConfig.description)
 ]);
-var hvcC = (track) => track.info.decoderConfig && box("hvcC", [
-  // For HEVC, description is a HEVCDecoderConfigurationRecord, so nothing else to do here
-  ...new Uint8Array(track.info.decoderConfig.description)
-]);
-var vpcC = (track) => {
-  if (!track.info.decoderConfig) {
-    return null;
-  }
-  let decoderConfig = track.info.decoderConfig;
-  if (!decoderConfig.colorSpace) {
-    throw new Error(`'colorSpace' is required in the decoder config for VP9.`);
-  }
-  let parts = decoderConfig.codec.split(".");
-  let profile = Number(parts[1]);
-  let level = Number(parts[2]);
-  let bitDepth = Number(parts[3]);
-  let chromaSubsampling = 0;
-  let thirdByte = (bitDepth << 4) + (chromaSubsampling << 1) + Number(decoderConfig.colorSpace.fullRange);
-  let colourPrimaries = 2;
-  let transferCharacteristics = 2;
-  let matrixCoefficients = 2;
-  return fullBox("vpcC", 1, 0, [
-    u8(profile),
-    // Profile
-    u8(level),
-    // Level
-    u8(thirdByte),
-    // Bit depth, chroma subsampling, full range
-    u8(colourPrimaries),
-    // Colour primaries
-    u8(transferCharacteristics),
-    // Transfer characteristics
-    u8(matrixCoefficients),
-    // Matrix coefficients
-    u16(0)
-    // Codec initialization data size
-  ]);
-};
-var av1C = () => {
-  let marker = 1;
-  let version = 1;
-  let firstByte = (marker << 7) + version;
-  return box("av1C", [
-    firstByte,
-    0,
-    0,
-    0
-  ]);
-};
 var soundSampleDescription = (compressionType, track) => box(compressionType, [
   Array(6).fill(0),
   // Reserved
@@ -942,32 +820,6 @@ var esds = (track) => {
     // length
     u8(2)
     // data
-  ]);
-};
-var dOps = (track) => {
-  let preskip = 3840;
-  let gain = 0;
-  const description = track.info.decoderConfig?.description;
-  if (description) {
-    if (description.byteLength < 18) {
-      throw new TypeError("Invalid decoder description provided for Opus; must be at least 18 bytes long.");
-    }
-    const view2 = ArrayBuffer.isView(description) ? new DataView(description.buffer, description.byteOffset, description.byteLength) : new DataView(description);
-    preskip = view2.getUint16(10, true);
-    gain = view2.getInt16(14, true);
-  }
-  return box("dOps", [
-    u8(0),
-    // Version
-    u8(track.info.numberOfChannels),
-    // OutputChannelCount
-    u16(preskip),
-    u32(track.info.sampleRate),
-    // InputSampleRate
-    fixed_8_8(gain),
-    // OutputGain
-    u8(0)
-    // ChannelMappingFamily
   ]);
 };
 var stts = (track) => {
@@ -1046,181 +898,10 @@ var ctts = (track) => {
     ])
   ]);
 };
-var mvex = (tracks) => {
-  return box("mvex", null, tracks.map(trex));
-};
-var trex = (track) => {
-  return fullBox("trex", 0, 0, [
-    u32(track.id),
-    // Track ID
-    u32(1),
-    // Default sample description index
-    u32(0),
-    // Default sample duration
-    u32(0),
-    // Default sample size
-    u32(0)
-    // Default sample flags
-  ]);
-};
-var moof = (sequenceNumber, tracks) => {
-  return box("moof", null, [
-    mfhd(sequenceNumber),
-    ...tracks.map(traf)
-  ]);
-};
-var mfhd = (sequenceNumber) => {
-  return fullBox("mfhd", 0, 0, [
-    u32(sequenceNumber)
-    // Sequence number
-  ]);
-};
-var fragmentSampleFlags = (sample) => {
-  let byte1 = 0;
-  let byte2 = 0;
-  let byte3 = 0;
-  let byte4 = 0;
-  let sampleIsDifferenceSample = sample.type === "delta";
-  byte2 |= +sampleIsDifferenceSample;
-  if (sampleIsDifferenceSample) {
-    byte1 |= 1;
-  } else {
-    byte1 |= 2;
-  }
-  return byte1 << 24 | byte2 << 16 | byte3 << 8 | byte4;
-};
-var traf = (track) => {
-  return box("traf", null, [
-    tfhd(track),
-    tfdt(track),
-    trun(track)
-  ]);
-};
-var tfhd = (track) => {
-  let tfFlags = 0;
-  tfFlags |= 8;
-  tfFlags |= 16;
-  tfFlags |= 32;
-  tfFlags |= 131072;
-  let referenceSample = track.currentChunk.samples[1] ?? track.currentChunk.samples[0];
-  let referenceSampleInfo = {
-    duration: referenceSample.timescaleUnitsToNextSample,
-    size: referenceSample.size,
-    flags: fragmentSampleFlags(referenceSample)
-  };
-  return fullBox("tfhd", 0, tfFlags, [
-    u32(track.id),
-    // Track ID
-    u32(referenceSampleInfo.duration),
-    // Default sample duration
-    u32(referenceSampleInfo.size),
-    // Default sample size
-    u32(referenceSampleInfo.flags)
-    // Default sample flags
-  ]);
-};
-var tfdt = (track) => {
-  return fullBox("tfdt", 1, 0, [
-    u64(intoTimescale(track.currentChunk.startTimestamp, track.timescale))
-    // Base Media Decode Time
-  ]);
-};
-var trun = (track) => {
-  let allSampleDurations = track.currentChunk.samples.map((x) => x.timescaleUnitsToNextSample);
-  let allSampleSizes = track.currentChunk.samples.map((x) => x.size);
-  let allSampleFlags = track.currentChunk.samples.map(fragmentSampleFlags);
-  let allSampleCompositionTimeOffsets = track.currentChunk.samples.map((x) => intoTimescale(x.presentationTimestamp - x.decodeTimestamp, track.timescale));
-  let uniqueSampleDurations = new Set(allSampleDurations);
-  let uniqueSampleSizes = new Set(allSampleSizes);
-  let uniqueSampleFlags = new Set(allSampleFlags);
-  let uniqueSampleCompositionTimeOffsets = new Set(allSampleCompositionTimeOffsets);
-  let firstSampleFlagsPresent = uniqueSampleFlags.size === 2 && allSampleFlags[0] !== allSampleFlags[1];
-  let sampleDurationPresent = uniqueSampleDurations.size > 1;
-  let sampleSizePresent = uniqueSampleSizes.size > 1;
-  let sampleFlagsPresent = !firstSampleFlagsPresent && uniqueSampleFlags.size > 1;
-  let sampleCompositionTimeOffsetsPresent = uniqueSampleCompositionTimeOffsets.size > 1 || [...uniqueSampleCompositionTimeOffsets].some((x) => x !== 0);
-  let flags = 0;
-  flags |= 1;
-  flags |= 4 * +firstSampleFlagsPresent;
-  flags |= 256 * +sampleDurationPresent;
-  flags |= 512 * +sampleSizePresent;
-  flags |= 1024 * +sampleFlagsPresent;
-  flags |= 2048 * +sampleCompositionTimeOffsetsPresent;
-  return fullBox("trun", 1, flags, [
-    u32(track.currentChunk.samples.length),
-    // Sample count
-    u32(track.currentChunk.offset - track.currentChunk.moofOffset || 0),
-    // Data offset
-    firstSampleFlagsPresent ? u32(allSampleFlags[0]) : [],
-    track.currentChunk.samples.map((_, i) => [
-      sampleDurationPresent ? u32(allSampleDurations[i]) : [],
-      // Sample duration
-      sampleSizePresent ? u32(allSampleSizes[i]) : [],
-      // Sample size
-      sampleFlagsPresent ? u32(allSampleFlags[i]) : [],
-      // Sample flags
-      // Sample composition time offsets
-      sampleCompositionTimeOffsetsPresent ? i32(allSampleCompositionTimeOffsets[i]) : []
-    ])
-  ]);
-};
-var mfra = (tracks) => {
-  return box("mfra", null, [
-    ...tracks.map(tfra),
-    mfro()
-  ]);
-};
-var tfra = (track, trackIndex) => {
-  let version = 1;
-  return fullBox("tfra", version, 0, [
-    u32(track.id),
-    // Track ID
-    u32(63),
-    // This specifies that traf number, trun number and sample number are 32-bit ints
-    u32(track.finalizedChunks.length),
-    // Number of entries
-    track.finalizedChunks.map((chunk) => [
-      u64(intoTimescale(chunk.startTimestamp, track.timescale)),
-      // Time
-      u64(chunk.moofOffset),
-      // moof offset
-      u32(trackIndex + 1),
-      // traf number
-      u32(1),
-      // trun number
-      u32(1)
-      // Sample number
-    ])
-  ]);
-};
-var mfro = () => {
-  return fullBox("mfro", 0, 0, [
-    // This value needs to be overwritten manually from the outside, where the actual size of the enclosing mfra box
-    // is known
-    u32(0)
-    // Size
-  ]);
-};
-var VIDEO_CODEC_TO_BOX_NAME = {
-  "avc": "avc1",
-  "hevc": "hvc1",
-  "vp9": "vp09",
-  "av1": "av01"
-};
-var VIDEO_CODEC_TO_CONFIGURATION_BOX = {
-  "avc": avcC,
-  "hevc": hvcC,
-  "vp9": vpcC,
-  "av1": av1C
-};
-var AUDIO_CODEC_TO_BOX_NAME = {
-  "aac": "mp4a",
-  "opus": "Opus"
-};
-var AUDIO_CODEC_TO_CONFIGURATION_BOX = {
-  "aac": esds,
-  "opus": dOps
-};
+var VIDEO_CODEC_TO_BOX_NAME = { "avc": "avc1" };
+var VIDEO_CODEC_TO_CONFIGURATION_BOX = { "avc": avcC };
+var AUDIO_CODEC_TO_BOX_NAME = { "aac": "mp4a" };
+var AUDIO_CODEC_TO_CONFIGURATION_BOX = { "aac": esds };
 
 // src/target.ts
 var isTarget = Symbol("isTarget");
@@ -1233,50 +914,6 @@ var ArrayBufferTarget = class extends Target {
     this.buffer = null;
   }
 };
-var StreamTarget = class extends Target {
-  constructor(options) {
-    super();
-    this.options = options;
-    if (typeof options !== "object") {
-      throw new TypeError("StreamTarget requires an options object to be passed to its constructor.");
-    }
-    if (options.onData) {
-      if (typeof options.onData !== "function") {
-        throw new TypeError("options.onData, when provided, must be a function.");
-      }
-      if (options.onData.length < 2) {
-        throw new TypeError(
-          "options.onData, when provided, must be a function that takes in at least two arguments (data and position). Ignoring the position argument, which specifies the byte offset at which the data is to be written, can lead to broken outputs."
-        );
-      }
-    }
-    if (options.chunked !== void 0 && typeof options.chunked !== "boolean") {
-      throw new TypeError("options.chunked, when provided, must be a boolean.");
-    }
-    if (options.chunkSize !== void 0 && (!Number.isInteger(options.chunkSize) || options.chunkSize < 1024)) {
-      throw new TypeError("options.chunkSize, when provided, must be an integer and not smaller than 1024.");
-    }
-  }
-};
-var FileSystemWritableFileStreamTarget = class extends Target {
-  constructor(stream, options) {
-    super();
-    this.stream = stream;
-    this.options = options;
-    if (!(stream instanceof FileSystemWritableFileStream)) {
-      throw new TypeError("FileSystemWritableFileStreamTarget requires a FileSystemWritableFileStream instance.");
-    }
-    if (options !== void 0 && typeof options !== "object") {
-      throw new TypeError("FileSystemWritableFileStreamTarget's options, when provided, must be an object.");
-    }
-    if (options) {
-      if (options.chunkSize !== void 0 && (!Number.isInteger(options.chunkSize) || options.chunkSize <= 0)) {
-        throw new TypeError("options.chunkSize, when provided, must be a positive integer");
-      }
-    }
-  }
-};
-
 // src/writer.ts
 var _helper, _helperView;
 var Writer = class {
@@ -1408,182 +1045,13 @@ ensureSize_fn = function(size) {
   __privateSet(this, _buffer, newBuffer);
   __privateSet(this, _bytes, newBytes);
 };
-var DEFAULT_CHUNK_SIZE = 2 ** 24;
-var MAX_CHUNKS_AT_ONCE = 2;
-var _target2, _sections, _chunked, _chunkSize, _chunks, _writeDataIntoChunks, writeDataIntoChunks_fn, _insertSectionIntoChunk, insertSectionIntoChunk_fn, _createChunk, createChunk_fn, _flushChunks, flushChunks_fn;
-var StreamTargetWriter = class extends Writer {
-  constructor(target) {
-    super();
-    __privateAdd(this, _writeDataIntoChunks);
-    __privateAdd(this, _insertSectionIntoChunk);
-    __privateAdd(this, _createChunk);
-    __privateAdd(this, _flushChunks);
-    __privateAdd(this, _target2, void 0);
-    __privateAdd(this, _sections, []);
-    __privateAdd(this, _chunked, void 0);
-    __privateAdd(this, _chunkSize, void 0);
-    /**
-     * The data is divided up into fixed-size chunks, whose contents are first filled in RAM and then flushed out.
-     * A chunk is flushed if all of its contents have been written.
-     */
-    __privateAdd(this, _chunks, []);
-    __privateSet(this, _target2, target);
-    __privateSet(this, _chunked, target.options?.chunked ?? false);
-    __privateSet(this, _chunkSize, target.options?.chunkSize ?? DEFAULT_CHUNK_SIZE);
-  }
-  write(data) {
-    __privateGet(this, _sections).push({
-      data: data.slice(),
-      start: this.pos
-    });
-    this.pos += data.byteLength;
-  }
-  flush() {
-    if (__privateGet(this, _sections).length === 0)
-      return;
-    let chunks = [];
-    let sorted = [...__privateGet(this, _sections)].sort((a, b) => a.start - b.start);
-    chunks.push({
-      start: sorted[0].start,
-      size: sorted[0].data.byteLength
-    });
-    for (let i = 1; i < sorted.length; i++) {
-      let lastChunk = chunks[chunks.length - 1];
-      let section = sorted[i];
-      if (section.start <= lastChunk.start + lastChunk.size) {
-        lastChunk.size = Math.max(lastChunk.size, section.start + section.data.byteLength - lastChunk.start);
-      } else {
-        chunks.push({
-          start: section.start,
-          size: section.data.byteLength
-        });
-      }
-    }
-    for (let chunk of chunks) {
-      chunk.data = new Uint8Array(chunk.size);
-      for (let section of __privateGet(this, _sections)) {
-        if (chunk.start <= section.start && section.start < chunk.start + chunk.size) {
-          chunk.data.set(section.data, section.start - chunk.start);
-        }
-      }
-      if (__privateGet(this, _chunked)) {
-        __privateMethod(this, _writeDataIntoChunks, writeDataIntoChunks_fn).call(this, chunk.data, chunk.start);
-        __privateMethod(this, _flushChunks, flushChunks_fn).call(this);
-      } else {
-        __privateGet(this, _target2).options.onData?.(chunk.data, chunk.start);
-      }
-    }
-    __privateGet(this, _sections).length = 0;
-  }
-  finalize() {
-    if (__privateGet(this, _chunked)) {
-      __privateMethod(this, _flushChunks, flushChunks_fn).call(this, true);
-    }
-  }
-};
-_target2 = new WeakMap();
-_sections = new WeakMap();
-_chunked = new WeakMap();
-_chunkSize = new WeakMap();
-_chunks = new WeakMap();
-_writeDataIntoChunks = new WeakSet();
-writeDataIntoChunks_fn = function(data, position) {
-  let chunkIndex = __privateGet(this, _chunks).findIndex((x) => x.start <= position && position < x.start + __privateGet(this, _chunkSize));
-  if (chunkIndex === -1)
-    chunkIndex = __privateMethod(this, _createChunk, createChunk_fn).call(this, position);
-  let chunk = __privateGet(this, _chunks)[chunkIndex];
-  let relativePosition = position - chunk.start;
-  let toWrite = data.subarray(0, Math.min(__privateGet(this, _chunkSize) - relativePosition, data.byteLength));
-  chunk.data.set(toWrite, relativePosition);
-  let section = {
-    start: relativePosition,
-    end: relativePosition + toWrite.byteLength
-  };
-  __privateMethod(this, _insertSectionIntoChunk, insertSectionIntoChunk_fn).call(this, chunk, section);
-  if (chunk.written[0].start === 0 && chunk.written[0].end === __privateGet(this, _chunkSize)) {
-    chunk.shouldFlush = true;
-  }
-  if (__privateGet(this, _chunks).length > MAX_CHUNKS_AT_ONCE) {
-    for (let i = 0; i < __privateGet(this, _chunks).length - 1; i++) {
-      __privateGet(this, _chunks)[i].shouldFlush = true;
-    }
-    __privateMethod(this, _flushChunks, flushChunks_fn).call(this);
-  }
-  if (toWrite.byteLength < data.byteLength) {
-    __privateMethod(this, _writeDataIntoChunks, writeDataIntoChunks_fn).call(this, data.subarray(toWrite.byteLength), position + toWrite.byteLength);
-  }
-};
-_insertSectionIntoChunk = new WeakSet();
-insertSectionIntoChunk_fn = function(chunk, section) {
-  let low = 0;
-  let high = chunk.written.length - 1;
-  let index = -1;
-  while (low <= high) {
-    let mid = Math.floor(low + (high - low + 1) / 2);
-    if (chunk.written[mid].start <= section.start) {
-      low = mid + 1;
-      index = mid;
-    } else {
-      high = mid - 1;
-    }
-  }
-  chunk.written.splice(index + 1, 0, section);
-  if (index === -1 || chunk.written[index].end < section.start)
-    index++;
-  while (index < chunk.written.length - 1 && chunk.written[index].end >= chunk.written[index + 1].start) {
-    chunk.written[index].end = Math.max(chunk.written[index].end, chunk.written[index + 1].end);
-    chunk.written.splice(index + 1, 1);
-  }
-};
-_createChunk = new WeakSet();
-createChunk_fn = function(includesPosition) {
-  let start = Math.floor(includesPosition / __privateGet(this, _chunkSize)) * __privateGet(this, _chunkSize);
-  let chunk = {
-    start,
-    data: new Uint8Array(__privateGet(this, _chunkSize)),
-    written: [],
-    shouldFlush: false
-  };
-  __privateGet(this, _chunks).push(chunk);
-  __privateGet(this, _chunks).sort((a, b) => a.start - b.start);
-  return __privateGet(this, _chunks).indexOf(chunk);
-};
-_flushChunks = new WeakSet();
-flushChunks_fn = function(force = false) {
-  for (let i = 0; i < __privateGet(this, _chunks).length; i++) {
-    let chunk = __privateGet(this, _chunks)[i];
-    if (!chunk.shouldFlush && !force)
-      continue;
-    for (let section of chunk.written) {
-      __privateGet(this, _target2).options.onData?.(
-        chunk.data.subarray(section.start, section.end),
-        chunk.start + section.start
-      );
-    }
-    __privateGet(this, _chunks).splice(i--, 1);
-  }
-};
-var FileSystemWritableFileStreamTargetWriter = class extends StreamTargetWriter {
-  constructor(target) {
-    super(new StreamTarget({
-      onData: (data, position) => target.stream.write({
-        type: "write",
-        data,
-        position
-      }),
-      chunked: true,
-      chunkSize: target.options?.chunkSize
-    }));
-  }
-};
-
 // src/muxer.ts
 var GLOBAL_TIMESCALE = 1e3;
-var SUPPORTED_VIDEO_CODECS = ["avc", "hevc", "vp9", "av1"];
-var SUPPORTED_AUDIO_CODECS = ["aac", "opus"];
+var SUPPORTED_VIDEO_CODECS = ["avc"];
+var SUPPORTED_AUDIO_CODECS = ["aac"];
 var TIMESTAMP_OFFSET = 2082844800;
 var FIRST_TIMESTAMP_BEHAVIORS = ["strict", "offset", "cross-track-offset"];
-var _options, _writer, _ftypSize, _mdat, _videoTrack, _audioTrack, _creationTime, _finalizedChunks, _nextFragmentNumber, _videoSampleQueue, _audioSampleQueue, _finalized, _validateOptions, validateOptions_fn, _writeHeader, writeHeader_fn, _computeMoovSizeUpperBound, computeMoovSizeUpperBound_fn, _prepareTracks, prepareTracks_fn, _generateMpeg4AudioSpecificConfig, generateMpeg4AudioSpecificConfig_fn, _createSampleForTrack, createSampleForTrack_fn, _addSampleToTrack, addSampleToTrack_fn, _validateTimestamp, validateTimestamp_fn, _finalizeCurrentChunk, finalizeCurrentChunk_fn, _finalizeFragment, finalizeFragment_fn, _maybeFlushStreamingTargetWriter, maybeFlushStreamingTargetWriter_fn, _ensureNotFinalized, ensureNotFinalized_fn;
+var _options, _writer, _ftypSize, _mdat, _videoTrack, _audioTrack, _creationTime, _finalizedChunks, _finalized, _validateOptions, validateOptions_fn, _writeHeader, writeHeader_fn, _computeMoovSizeUpperBound, computeMoovSizeUpperBound_fn, _prepareTracks, prepareTracks_fn, _generateMpeg4AudioSpecificConfig, generateMpeg4AudioSpecificConfig_fn, _createSampleForTrack, createSampleForTrack_fn, _addSampleToTrack, addSampleToTrack_fn, _validateTimestamp, validateTimestamp_fn, _finalizeCurrentChunk, finalizeCurrentChunk_fn, _maybeFlushStreamingTargetWriter, maybeFlushStreamingTargetWriter_fn, _ensureNotFinalized, ensureNotFinalized_fn;
 var Muxer = class {
   constructor(options) {
     __privateAdd(this, _validateOptions);
@@ -1596,7 +1064,6 @@ var Muxer = class {
     __privateAdd(this, _addSampleToTrack);
     __privateAdd(this, _validateTimestamp);
     __privateAdd(this, _finalizeCurrentChunk);
-    __privateAdd(this, _finalizeFragment);
     __privateAdd(this, _maybeFlushStreamingTargetWriter);
     __privateAdd(this, _ensureNotFinalized);
     __privateAdd(this, _options, void 0);
@@ -1607,10 +1074,6 @@ var Muxer = class {
     __privateAdd(this, _audioTrack, null);
     __privateAdd(this, _creationTime, Math.floor(Date.now() / 1e3) + TIMESTAMP_OFFSET);
     __privateAdd(this, _finalizedChunks, []);
-    // Fields for fragmented MP4:
-    __privateAdd(this, _nextFragmentNumber, 1);
-    __privateAdd(this, _videoSampleQueue, []);
-    __privateAdd(this, _audioSampleQueue, []);
     __privateAdd(this, _finalized, false);
     __privateMethod(this, _validateOptions, validateOptions_fn).call(this, options);
     options.video = deepClone(options.video);
@@ -1621,45 +1084,12 @@ var Muxer = class {
       firstTimestampBehavior: "strict",
       ...options
     });
-    if (options.target instanceof ArrayBufferTarget) {
-      __privateSet(this, _writer, new ArrayBufferTargetWriter(options.target));
-    } else if (options.target instanceof StreamTarget) {
-      __privateSet(this, _writer, new StreamTargetWriter(options.target));
-    } else if (options.target instanceof FileSystemWritableFileStreamTarget) {
-      __privateSet(this, _writer, new FileSystemWritableFileStreamTargetWriter(options.target));
-    } else {
-      throw new Error(`Invalid target: ${options.target}`);
+    if (!(options.target instanceof ArrayBufferTarget)) {
+      throw new Error("Invalid target.");
     }
+    __privateSet(this, _writer, new ArrayBufferTargetWriter(options.target));
     __privateMethod(this, _prepareTracks, prepareTracks_fn).call(this);
     __privateMethod(this, _writeHeader, writeHeader_fn).call(this);
-  }
-  addVideoChunk(sample, meta, timestamp, compositionTimeOffset) {
-    if (!(sample instanceof EncodedVideoChunk)) {
-      throw new TypeError("addVideoChunk's first argument (sample) must be of type EncodedVideoChunk.");
-    }
-    if (meta && typeof meta !== "object") {
-      throw new TypeError("addVideoChunk's second argument (meta), when provided, must be an object.");
-    }
-    if (timestamp !== void 0 && (!Number.isFinite(timestamp) || timestamp < 0)) {
-      throw new TypeError(
-        "addVideoChunk's third argument (timestamp), when provided, must be a non-negative real number."
-      );
-    }
-    if (compositionTimeOffset !== void 0 && !Number.isFinite(compositionTimeOffset)) {
-      throw new TypeError(
-        "addVideoChunk's fourth argument (compositionTimeOffset), when provided, must be a real number."
-      );
-    }
-    let data = new Uint8Array(sample.byteLength);
-    sample.copyTo(data);
-    this.addVideoChunkRaw(
-      data,
-      sample.type,
-      timestamp ?? sample.timestamp,
-      sample.duration,
-      meta,
-      compositionTimeOffset
-    );
   }
   addVideoChunkRaw(data, type, timestamp, duration, meta, compositionTimeOffset) {
     if (!(data instanceof Uint8Array)) {
@@ -1689,35 +1119,7 @@ var Muxer = class {
       throw new Error(`Cannot add more video chunks than specified in 'fastStart' (${__privateGet(this, _options).fastStart.expectedVideoChunks}).`);
     }
     let videoSample = __privateMethod(this, _createSampleForTrack, createSampleForTrack_fn).call(this, __privateGet(this, _videoTrack), data, type, timestamp, duration, meta, compositionTimeOffset);
-    if (__privateGet(this, _options).fastStart === "fragmented" && __privateGet(this, _audioTrack)) {
-      while (__privateGet(this, _audioSampleQueue).length > 0 && __privateGet(this, _audioSampleQueue)[0].decodeTimestamp <= videoSample.decodeTimestamp) {
-        let audioSample = __privateGet(this, _audioSampleQueue).shift();
-        __privateMethod(this, _addSampleToTrack, addSampleToTrack_fn).call(this, __privateGet(this, _audioTrack), audioSample);
-      }
-      if (videoSample.decodeTimestamp <= __privateGet(this, _audioTrack).lastDecodeTimestamp) {
-        __privateMethod(this, _addSampleToTrack, addSampleToTrack_fn).call(this, __privateGet(this, _videoTrack), videoSample);
-      } else {
-        __privateGet(this, _videoSampleQueue).push(videoSample);
-      }
-    } else {
-      __privateMethod(this, _addSampleToTrack, addSampleToTrack_fn).call(this, __privateGet(this, _videoTrack), videoSample);
-    }
-  }
-  addAudioChunk(sample, meta, timestamp) {
-    if (!(sample instanceof EncodedAudioChunk)) {
-      throw new TypeError("addAudioChunk's first argument (sample) must be of type EncodedAudioChunk.");
-    }
-    if (meta && typeof meta !== "object") {
-      throw new TypeError("addAudioChunk's second argument (meta), when provided, must be an object.");
-    }
-    if (timestamp !== void 0 && (!Number.isFinite(timestamp) || timestamp < 0)) {
-      throw new TypeError(
-        "addAudioChunk's third argument (timestamp), when provided, must be a non-negative real number."
-      );
-    }
-    let data = new Uint8Array(sample.byteLength);
-    sample.copyTo(data);
-    this.addAudioChunkRaw(data, sample.type, timestamp ?? sample.timestamp, sample.duration, meta);
+    __privateMethod(this, _addSampleToTrack, addSampleToTrack_fn).call(this, __privateGet(this, _videoTrack), videoSample);
   }
   addAudioChunkRaw(data, type, timestamp, duration, meta) {
     if (!(data instanceof Uint8Array)) {
@@ -1742,37 +1144,17 @@ var Muxer = class {
       throw new Error(`Cannot add more audio chunks than specified in 'fastStart' (${__privateGet(this, _options).fastStart.expectedAudioChunks}).`);
     }
     let audioSample = __privateMethod(this, _createSampleForTrack, createSampleForTrack_fn).call(this, __privateGet(this, _audioTrack), data, type, timestamp, duration, meta);
-    if (__privateGet(this, _options).fastStart === "fragmented" && __privateGet(this, _videoTrack)) {
-      while (__privateGet(this, _videoSampleQueue).length > 0 && __privateGet(this, _videoSampleQueue)[0].decodeTimestamp <= audioSample.decodeTimestamp) {
-        let videoSample = __privateGet(this, _videoSampleQueue).shift();
-        __privateMethod(this, _addSampleToTrack, addSampleToTrack_fn).call(this, __privateGet(this, _videoTrack), videoSample);
-      }
-      if (audioSample.decodeTimestamp <= __privateGet(this, _videoTrack).lastDecodeTimestamp) {
-        __privateMethod(this, _addSampleToTrack, addSampleToTrack_fn).call(this, __privateGet(this, _audioTrack), audioSample);
-      } else {
-        __privateGet(this, _audioSampleQueue).push(audioSample);
-      }
-    } else {
-      __privateMethod(this, _addSampleToTrack, addSampleToTrack_fn).call(this, __privateGet(this, _audioTrack), audioSample);
-    }
+    __privateMethod(this, _addSampleToTrack, addSampleToTrack_fn).call(this, __privateGet(this, _audioTrack), audioSample);
   }
   /** Finalizes the file, making it ready for use. Must be called after all video and audio chunks have been added. */
   finalize() {
     if (__privateGet(this, _finalized)) {
       throw new Error("Cannot finalize a muxer more than once.");
     }
-    if (__privateGet(this, _options).fastStart === "fragmented") {
-      for (let videoSample of __privateGet(this, _videoSampleQueue))
-        __privateMethod(this, _addSampleToTrack, addSampleToTrack_fn).call(this, __privateGet(this, _videoTrack), videoSample);
-      for (let audioSample of __privateGet(this, _audioSampleQueue))
-        __privateMethod(this, _addSampleToTrack, addSampleToTrack_fn).call(this, __privateGet(this, _audioTrack), audioSample);
-      __privateMethod(this, _finalizeFragment, finalizeFragment_fn).call(this, false);
-    } else {
-      if (__privateGet(this, _videoTrack))
-        __privateMethod(this, _finalizeCurrentChunk, finalizeCurrentChunk_fn).call(this, __privateGet(this, _videoTrack));
-      if (__privateGet(this, _audioTrack))
-        __privateMethod(this, _finalizeCurrentChunk, finalizeCurrentChunk_fn).call(this, __privateGet(this, _audioTrack));
-    }
+    if (__privateGet(this, _videoTrack))
+      __privateMethod(this, _finalizeCurrentChunk, finalizeCurrentChunk_fn).call(this, __privateGet(this, _videoTrack));
+    if (__privateGet(this, _audioTrack))
+      __privateMethod(this, _finalizeCurrentChunk, finalizeCurrentChunk_fn).call(this, __privateGet(this, _audioTrack));
     let tracks = [__privateGet(this, _videoTrack), __privateGet(this, _audioTrack)].filter(Boolean);
     if (__privateGet(this, _options).fastStart === "in-memory") {
       let mdatSize;
@@ -1803,13 +1185,6 @@ var Muxer = class {
           sample.data = null;
         }
       }
-    } else if (__privateGet(this, _options).fastStart === "fragmented") {
-      let startPos = __privateGet(this, _writer).pos;
-      let mfraBox = mfra(tracks);
-      __privateGet(this, _writer).writeBox(mfraBox);
-      let mfraBoxSize = __privateGet(this, _writer).pos - startPos;
-      __privateGet(this, _writer).seek(__privateGet(this, _writer).pos - 4);
-      __privateGet(this, _writer).writeU32(mfraBoxSize);
     } else {
       let mdatPos = __privateGet(this, _writer).offsets.get(__privateGet(this, _mdat));
       let mdatSize = __privateGet(this, _writer).pos - mdatPos;
@@ -1839,9 +1214,6 @@ _videoTrack = new WeakMap();
 _audioTrack = new WeakMap();
 _creationTime = new WeakMap();
 _finalizedChunks = new WeakMap();
-_nextFragmentNumber = new WeakMap();
-_videoSampleQueue = new WeakMap();
-_audioSampleQueue = new WeakMap();
 _finalized = new WeakMap();
 _validateOptions = new WeakSet();
 validateOptions_fn = function(options) {
@@ -2120,16 +1492,7 @@ addSampleToTrack_fn = function(track, sample) {
     beginNewChunk = true;
   } else {
     let currentChunkDuration = sample.presentationTimestamp - track.currentChunk.startTimestamp;
-    if (__privateGet(this, _options).fastStart === "fragmented") {
-      let mostImportantTrack = __privateGet(this, _videoTrack) ?? __privateGet(this, _audioTrack);
-      const chunkDuration = __privateGet(this, _options).minFragmentDuration ?? 1;
-      if (track === mostImportantTrack && sample.type === "key" && currentChunkDuration >= chunkDuration) {
-        beginNewChunk = true;
-        __privateMethod(this, _finalizeFragment, finalizeFragment_fn).call(this);
-      }
-    } else {
-      beginNewChunk = currentChunkDuration >= 0.5;
-    }
+    beginNewChunk = currentChunkDuration >= 0.5;
   }
   if (beginNewChunk) {
     if (track.currentChunk) {
@@ -2205,65 +1568,8 @@ finalizeCurrentChunk_fn = function(track) {
   }
   __privateMethod(this, _maybeFlushStreamingTargetWriter, maybeFlushStreamingTargetWriter_fn).call(this);
 };
-_finalizeFragment = new WeakSet();
-finalizeFragment_fn = function(flushStreamingWriter = true) {
-  if (__privateGet(this, _options).fastStart !== "fragmented") {
-    throw new Error("Can't finalize a fragment unless 'fastStart' is set to 'fragmented'.");
-  }
-  let tracks = [__privateGet(this, _videoTrack), __privateGet(this, _audioTrack)].filter((track) => track && track.currentChunk);
-  if (tracks.length === 0)
-    return;
-  let fragmentNumber = __privateWrapper(this, _nextFragmentNumber)._++;
-  if (fragmentNumber === 1) {
-    let movieBox = moov(tracks, __privateGet(this, _creationTime), true);
-    __privateGet(this, _writer).writeBox(movieBox);
-  }
-  let moofOffset = __privateGet(this, _writer).pos;
-  let moofBox = moof(fragmentNumber, tracks);
-  __privateGet(this, _writer).writeBox(moofBox);
-  {
-    let mdatBox = mdat(false);
-    let totalTrackSampleSize = 0;
-    for (let track of tracks) {
-      for (let sample of track.currentChunk.samples) {
-        totalTrackSampleSize += sample.size;
-      }
-    }
-    let mdatSize = __privateGet(this, _writer).measureBox(mdatBox) + totalTrackSampleSize;
-    if (mdatSize >= 2 ** 32) {
-      mdatBox.largeSize = true;
-      mdatSize = __privateGet(this, _writer).measureBox(mdatBox) + totalTrackSampleSize;
-    }
-    mdatBox.size = mdatSize;
-    __privateGet(this, _writer).writeBox(mdatBox);
-  }
-  for (let track of tracks) {
-    track.currentChunk.offset = __privateGet(this, _writer).pos;
-    track.currentChunk.moofOffset = moofOffset;
-    for (let sample of track.currentChunk.samples) {
-      __privateGet(this, _writer).write(sample.data);
-      sample.data = null;
-    }
-  }
-  let endPos = __privateGet(this, _writer).pos;
-  __privateGet(this, _writer).seek(__privateGet(this, _writer).offsets.get(moofBox));
-  let newMoofBox = moof(fragmentNumber, tracks);
-  __privateGet(this, _writer).writeBox(newMoofBox);
-  __privateGet(this, _writer).seek(endPos);
-  for (let track of tracks) {
-    track.finalizedChunks.push(track.currentChunk);
-    __privateGet(this, _finalizedChunks).push(track.currentChunk);
-    track.currentChunk = null;
-  }
-  if (flushStreamingWriter) {
-    __privateMethod(this, _maybeFlushStreamingTargetWriter, maybeFlushStreamingTargetWriter_fn).call(this);
-  }
-};
 _maybeFlushStreamingTargetWriter = new WeakSet();
 maybeFlushStreamingTargetWriter_fn = function() {
-  if (__privateGet(this, _writer) instanceof StreamTargetWriter) {
-    __privateGet(this, _writer).flush();
-  }
 };
 _ensureNotFinalized = new WeakSet();
 ensureNotFinalized_fn = function() {
@@ -4033,10 +3339,6 @@ async function assembleHls(playlistUrl, hooks) {
 
   async function actuallyCrawl(ep, mode) {
     if (!isRunning || ep !== sessionEpoch) return;
-    if (SITE.id === 'danbooru' && typeof crawlDanbooru === 'function') {
-      await crawlDanbooru(ep);
-      return;
-    }
     if (SITE.id !== 'pixiv') return;
     if (host.startsWith('sketch.')) {
       const user = sketchUsername();
@@ -4089,432 +3391,9 @@ async function assembleHls(playlistUrl, hooks) {
     refreshStat();
   }
 
-  function dboFileItem(postId, fileUrl, altUrl, extHint) {
-    const extFromUrl = (String(fileUrl).split('?')[0].match(/\.([a-z0-9]+)$/i) || [])[1];
-    const ext = safeExt(extFromUrl || extHint || 'jpg');
-    let mediaType = 'photo';
-    if (ext === 'mp4' || ext === 'webm') mediaType = 'video';
-    else if (ext === 'gif') mediaType = 'gif';
-    else if (ext === 'zip') mediaType = 'ugoira';
-    const item = { id: 'dbo_' + postId, url: fileUrl, ext: ext, mediaType: mediaType, rank: 0 };
-    if (altUrl && altUrl !== fileUrl) item.fallbackUrl = altUrl;
-    return item;
-  }
-
-  function finishDboOriginal(item, ok) {
-    if (!item || !item.dboPost || item.dboSettled) return;
-    item.dboSettled = true;
-    const job = dboJobs.get(item.dboPost);
-    if (!job) {
-      if (!ok) {
-        failedIds.add(item.id);
-        scheduleIdleCheck();
-      }
-      return;
-    }
-    if (ok) job.anyOk = true;
-    job.pending = Math.max(0, (job.pending || 0) - 1);
-    if (!ok && job.pending === 0 && !job.anyOk && !job.fallbackQueued) {
-      if (job.url) {
-        job.fallbackQueued = true;
-        statusNote = '有来源原图没下到，改下 Danbooru 上的最高清文件。';
-        addFoundItems([dboFileItem(item.dboPost, job.url, job.altUrl, job.ext)]);
-        refreshStat();
-      } else {
-        failedIds.add(item.id);
-        scheduleIdleCheck();
-      }
-    }
-  }
-
-  /* DBO_CRAWL_START */
-  /* DBO_PURE_START */
-  function extractUrls(text) {
-    if (!text) return [];
-    const s = String(text).replace(/&amp;/g, '&').replace(/\\u0026/gi, '&').replace(/\\\//g, '/').replace(/\\u002F/gi, '/');
-    const out = [];
-    const re = /https?:\/\/[^\s"'<>\\)\]]+/gi;
-    let m;
-    while ((m = re.exec(s))) {
-      const u = m[0].replace(/[),.;]+$/g, '');
-      if (u) out.push(u);
-    }
-    return out;
-  }
-
-  function isDanbooruFileUrl(url) {
-    let h = '';
-    try { h = new URL(url).hostname.toLowerCase(); } catch (e) { return false; }
-    if (h !== 'cdn.donmai.us' && h !== 'danbooru.donmai.us' && !h.endsWith('.donmai.us')) return false;
-    return /\.(?:jpe?g|png|gif|webp|mp4|webm|zip)(?:$|\?)/i.test(url);
-  }
-
-  function danbooruFileRank(url) {
-    const path = String(url || '').toLowerCase();
-    if (path.indexOf('/original/') !== -1) return 400;
-    if (path.indexOf('/sample/') !== -1 || path.indexOf('sample-') !== -1) return 200;
-    if (path.indexOf('/preview/') !== -1 || path.indexOf('/180x180/') !== -1 || path.indexOf('/360x360/') !== -1) return 10;
-    if (/\/data\/[a-f0-9]{2}\/[a-f0-9]{2}\//i.test(path)) return 350;
-    return 40;
-  }
-
-  function bestDanbooruUrl(urls) {
-    let best = '';
-    let rank = -1;
-    (urls || []).forEach(function(u) {
-      if (!isDanbooruFileUrl(u)) return;
-      const r = danbooruFileRank(u);
-      if (r > rank) { rank = r; best = u; }
-    });
-    return best;
-  }
-
-  function classifyPage(url) {
-    let u;
-    try { u = new URL(url); } catch (e) { return null; }
-    const h = u.hostname.toLowerCase();
-    const path = u.pathname || '';
-    if (h === 'x.com' || h === 'twitter.com' || h === 'mobile.twitter.com' || h.endsWith('.x.com') || h.endsWith('.twitter.com') || h === 'fxtwitter.com' || h === 'vxtwitter.com' || h === 'fixupx.com') {
-      const m = path.match(/\/status(?:es)?\/(\d+)/);
-      return m ? { type: 'twitter', id: m[1] } : null;
-    }
-    if (h === 'pixiv.net' || h.endsWith('.pixiv.net')) {
-      if (h.indexOf('sketch.') === 0) {
-        const sm = path.match(/\/@[^/]+\/(\d{4,})/);
-        return sm ? { type: 'html', url: url } : null;
-      }
-      const m = path.match(/\/artworks\/(\d+)/) || u.search.match(/[?&]illust_id=(\d+)/);
-      return m ? { type: 'pixiv', id: m[1] } : null;
-    }
-    if (h === 'bsky.app' || h.endsWith('.bsky.app')) {
-      const m = path.match(/\/profile\/([^/]+)\/post\/([^/?#]+)/);
-      if (!m) return null;
-      return { type: 'bsky', handle: decodeURIComponent(m[1]), rkey: decodeURIComponent(m[2]) };
-    }
-    if (h === 'deviantart.com' || h.endsWith('.deviantart.com')) {
-      if (path.indexOf('/art/') !== -1) return { type: 'html', url: url };
-      return null;
-    }
-    if (h === 'tumblr.com' || h.endsWith('.tumblr.com')) {
-      if (h.indexOf('media.') === 0) return null;
-      if (/\/(?:post|image)\/\d+/.test(path) || /\/\d{6,}(?:\/|$)/.test(path)) return { type: 'html', url: url };
-      return null;
-    }
-    return null;
-  }
-
-  function dedupeMedia(items) {
-    const map = new Map();
-    (items || []).forEach(function(item) {
-      if (!item || !item.id) return;
-      const prev = map.get(item.id);
-      if (!prev) { map.set(item.id, item); return; }
-      const pr = prev.rank || 0;
-      const ir = item.rank || 0;
-      const blocked = !prev.hls && item.hls && pr <= 1;
-      const better = !blocked && (ir > pr || (ir === pr && prev.hls && !item.hls));
-      if (better) map.set(item.id, item);
-    });
-    return Array.from(map.values());
-  }
-
-  function decideDanbooruKind(urls, parseMedia) {
-    const direct = [];
-    const pages = [];
-    const seenPage = new Set();
-    (urls || []).forEach(function(u) {
-      if (!u || isDanbooruFileUrl(u)) return;
-      let parsed = null;
-      try { parsed = parseMedia ? parseMedia(u) : null; } catch (e) { parsed = null; }
-      if (parsed) { direct.push(parsed); return; }
-      const page = classifyPage(u);
-      if (!page) return;
-      const key = page.type + ':' + (page.id || page.url || '') + ':' + (page.handle || '') + ':' + (page.rkey || '');
-      if (seenPage.has(key)) return;
-      seenPage.add(key);
-      pages.push(page);
-    });
-    return { file: bestDanbooruUrl(urls), direct: dedupeMedia(direct), pages: pages };
-  }
-  /* DBO_PURE_END */
-
-  function parseExternalMedia(url) {
-    return parseTwitterMedia(url) || parseBlueskyMedia(url) || parsePixivMedia(url) || parseDeviantArtMedia(url, '') || parseTumblrMedia(url, '');
-  }
-
-  function queueDboFile(postId, fileUrl, altUrl, extHint) {
-    if (!fileUrl) return;
-    const job = dboJobs.get(postId) || { pending: 0, anyOk: false, fallbackQueued: false, url: fileUrl, altUrl: altUrl || '', ext: extHint || '' };
-    job.url = fileUrl;
-    job.altUrl = altUrl || job.altUrl || '';
-    job.ext = extHint || job.ext || '';
-    job.fallbackQueued = true;
-    dboJobs.set(postId, job);
-    addFoundItems([dboFileItem(postId, fileUrl, altUrl, extHint)]);
-  }
-
-  function queueOriginals(postId, items, fileUrl, altUrl, extHint) {
-    const list = dedupeMedia(items).slice(0, 48);
-    const job = dboJobs.get(postId) || { pending: 0, anyOk: false, fallbackQueued: false, url: '', altUrl: '', ext: '' };
-    if (fileUrl) job.url = fileUrl;
-    if (altUrl) job.altUrl = altUrl;
-    if (extHint) job.ext = extHint;
-    const fresh = [];
-    list.forEach(function(item) {
-      if (doneIds.has(item.id) || captured.has(item.id)) { job.anyOk = true; return; }
-      item.maxAttempts = 3;
-      item.dboPost = postId;
-      item.dboSettled = false;
-      fresh.push(item);
-      job.pending++;
-    });
-    dboJobs.set(postId, job);
-    if (fresh.length) addFoundItems(fresh);
-    if (!fresh.length && job.pending === 0 && !job.anyOk && !job.fallbackQueued && job.url) queueDboFile(postId, job.url, job.altUrl, job.ext);
-  }
-
-  function itemUrlsForPost(postId) {
-    const bag = [];
-    const seen = new Set();
-    function take(node) {
-      if (!node) return;
-      extractUrls(node.outerHTML || '').forEach(function(u) {
-        if (seen.has(u)) return;
-        seen.add(u);
-        bag.push(u);
-      });
-    }
-    take(document.getElementById('post_' + postId));
-    document.querySelectorAll('a[href*="/posts/"]').forEach(function(a) {
-      const hm = (a.getAttribute('href') || '').match(/\/posts\/(\d+)/);
-      if (!hm || hm[1] !== String(postId)) return;
-      let node = a;
-      let chosen = a;
-      for (let depth = 0; depth < 6 && node; depth++) {
-        if (node.id === 'post_' + postId) { chosen = node; break; }
-        node = node.parentElement;
-      }
-      take(chosen);
-    });
-    const own = location.pathname.match(/\/posts\/(\d+)/);
-    if (own && own[1] === String(postId)) {
-      take(document.getElementById('image'));
-      document.querySelectorAll('[id*="source"], [id*="Source"]').forEach(take);
-    }
-    return bag;
-  }
-
-  function collectDanbooruIds() {
-    const ids = [];
-    const seen = new Set();
-    function add(id) {
-      if (!id || seen.has(id)) return;
-      seen.add(String(id));
-      ids.push(String(id));
-    }
-    const own = location.pathname.match(/\/posts\/(\d+)/);
-    if (own) add(own[1]);
-    document.querySelectorAll('a[href]').forEach(function(a) {
-      const m = (a.getAttribute('href') || '').match(/\/posts\/(\d+)/);
-      if (m) add(m[1]);
-    });
-    document.querySelectorAll('[id^="post_"]').forEach(function(el) {
-      const m = (el.id || '').match(/^post_(\d+)$/);
-      if (m) add(m[1]);
-    });
-    return ids;
-  }
-
-  function absorbPostJson(data, into) {
-    if (!data) return;
-    if (Array.isArray(data)) {
-      data.forEach(function(p) { if (p && p.id != null) into.set(String(p.id), p); });
-      return;
-    }
-    if (data.id != null && (data.file_url || data.large_file_url || data.preview_file_url || data.source)) into.set(String(data.id), data);
-    if (Array.isArray(data.posts)) absorbPostJson(data.posts, into);
-  }
-
-  async function fetchDanbooruRecords(ids) {
-    const into = new Map();
-    try {
-      let path = location.pathname;
-      if (!/\.json$/i.test(path)) path += '.json';
-      absorbPostJson(await getJson(path + location.search, { 'Accept': 'application/json' }), into);
-    } catch (e) {}
-    const missing = ids.filter(function(id) { return !into.has(id); });
-    for (let i = 0; i < missing.length; i += 40) {
-      if (!isRunning) break;
-      const chunk = missing.slice(i, i + 40);
-      try {
-        absorbPostJson(await getJson('/posts.json?limit=' + chunk.length + '&tags=' + encodeURIComponent('id:' + chunk.join(',')), { 'Accept': 'application/json' }), into);
-      } catch (e) {}
-      if (i + 40 < missing.length) await sleep(getRandomDelay(160, 320));
-    }
-    return into;
-  }
-
-  function urlsFromRecord(post) {
-    const urls = [];
-    if (!post) return urls;
-    if (post.file_url) urls.push(post.file_url);
-    if (post.large_file_url) urls.push(post.large_file_url);
-    if (post.preview_file_url) urls.push(post.preview_file_url);
-    if (post.source) extractUrls(String(post.source)).forEach(function(u) { urls.push(u); });
-    return urls;
-  }
-
-  async function mediaFromHtml(url) {
-    const html = await gmGetText(url, { 'Referer': refererFor(url), 'Accept': 'text/html' });
-    const found = [];
-    extractUrls(html).forEach(function(u) {
-      const item = parseExternalMedia(u);
-      if (item) found.push(item);
-    });
-    return dedupeMedia(found).slice(0, 8);
-  }
-
-  async function resolvePixiv(illustId) {
-    const headers = { 'Referer': 'https://www.pixiv.net/', 'Accept': 'application/json' };
-    const data = JSON.parse(await gmGetText('https://www.pixiv.net/ajax/illust/' + illustId + '/pages?lang=zh', headers));
-    const list = [];
-    if (data && !data.error && Array.isArray(data.body)) {
-      data.body.forEach(function(page, idx) {
-        if (!page || !page.urls || !page.urls.original) return;
-        const origUrl = page.urls.original;
-        const ext = safeExt((origUrl.split('?')[0].match(/\.([a-z0-9]+)$/i) || [])[1] || 'jpg');
-        let alt = origUrl.replace(/\.jpe?g(?=($|\?))/i, '.png');
-        if (alt === origUrl) alt = '';
-        list.push({
-          id: 'px_' + illustId + '_p' + idx,
-          url: origUrl,
-          altUrl: alt,
-          fallbackUrl: page.urls.regular || page.urls.small || origUrl,
-          ext: ext,
-          mediaType: 'original',
-          rank: 0
-        });
-      });
-    }
-    return list;
-  }
-
-  async function resolveTwitter(statusId) {
-    const data = JSON.parse(await gmGetText('https://cdn.syndication.twimg.com/tweet-result?id=' + encodeURIComponent(statusId) + '&lang=en', {
-      'Referer': 'https://platform.twitter.com/',
-      'Accept': 'application/json'
-    }));
-    const urls = [];
-    ((data && (data.mediaDetails || data.media)) || []).forEach(function(m) {
-      if (!m) return;
-      if (m.media_url_https) urls.push(m.media_url_https);
-      const variants = m.video_info && m.video_info.variants;
-      if (variants) variants.forEach(function(v) { if (v && v.url) urls.push(v.url); });
-    });
-    ((data && data.photos) || []).forEach(function(p) { if (p && p.url) urls.push(p.url); });
-    const found = [];
-    urls.forEach(function(u) {
-      const item = parseExternalMedia(u);
-      if (item) found.push(item);
-    });
-    return dedupeMedia(found).slice(0, 8);
-  }
-
-  function walkBskyEmbed(embed, urls) {
-    if (!embed || typeof embed !== 'object') return;
-    if (embed.playlist) urls.push(embed.playlist);
-    (embed.images || []).forEach(function(im) {
-      if (!im) return;
-      if (im.fullsize) urls.push(im.fullsize);
-      else if (im.thumb) urls.push(im.thumb);
-    });
-    if (embed.media) walkBskyEmbed(embed.media, urls);
-    const rec = embed.record;
-    if (rec) {
-      if (Array.isArray(rec.embeds)) rec.embeds.forEach(function(e) { walkBskyEmbed(e, urls); });
-      if (rec.record) walkBskyEmbed(rec.record, urls);
-    }
-  }
-
-  async function resolveBsky(handle, rkey) {
-    let did = handle;
-    if (handle.indexOf('did:') !== 0) {
-      const ident = JSON.parse(await gmGetText('https://public.api.bsky.app/xrpc/com.atproto.identity.resolveHandle?handle=' + encodeURIComponent(handle), { 'Accept': 'application/json' }));
-      did = ident && ident.did;
-    }
-    if (!did) return [];
-    const uri = 'at://' + did + '/app.bsky.feed.post/' + rkey;
-    const data = JSON.parse(await gmGetText('https://public.api.bsky.app/xrpc/app.bsky.feed.getPosts?uris=' + encodeURIComponent(uri), { 'Accept': 'application/json' }));
-    const urls = [];
-    ((data && data.posts) || []).forEach(function(post) { walkBskyEmbed(post && post.embed, urls); });
-    const found = [];
-    urls.forEach(function(u) {
-      const item = parseExternalMedia(u);
-      if (item) found.push(item);
-    });
-    return dedupeMedia(found).slice(0, 8);
-  }
-
-  async function resolvePages(pages, ep) {
-    const found = [];
-    const list = pages.slice(0, 3);
-    for (let i = 0; i < list.length; i++) {
-      if (!isRunning || ep !== sessionEpoch || isMemoryPaused) break;
-      const page = list[i];
-      try {
-        let part = [];
-        if (page.type === 'pixiv') part = await resolvePixiv(page.id);
-        else if (page.type === 'twitter') part = await resolveTwitter(page.id);
-        else if (page.type === 'bsky') part = await resolveBsky(page.handle, page.rkey);
-        else if (page.type === 'html') part = await mediaFromHtml(page.url);
-        part.forEach(function(item) { found.push(item); });
-        if (found.length) break;
-      } catch (e) {}
-      if (i + 1 < list.length) await sleep(getRandomDelay(180, 360));
-    }
-    return dedupeMedia(found).slice(0, 48);
-  }
-
-  async function crawlDanbooru(ep) {
-    const ids = collectDanbooruIds();
-    const todo = ids.filter(function(id) { return dboEpochSeen.get(id) !== ep; });
-    if (!todo.length) return;
-    if (!statusNote || statusNote.indexOf('播放列表') === -1) {
-      statusNote = '正在看这一页的 ' + todo.length + ' 条。';
-      refreshStat();
-    }
-    let records = new Map();
-    try { records = await fetchDanbooruRecords(todo); } catch (e) { records = new Map(); }
-    if (!isRunning || ep !== sessionEpoch) return;
-    for (let i = 0; i < todo.length; i++) {
-      if (!isRunning || ep !== sessionEpoch || isMemoryPaused) return;
-      const id = todo[i];
-      const rec = records.get(id) || null;
-      const urls = urlsFromRecord(rec).concat(itemUrlsForPost(id));
-      const extHint = rec && rec.file_ext;
-      const alt = rec && rec.large_file_url;
-      const plan = decideDanbooruKind(urls, parseExternalMedia);
-      const fileUrl = (rec && rec.file_url) || plan.file;
-      const altUrl = (alt && alt !== fileUrl) ? alt : '';
-      if (plan.direct.length) queueOriginals(id, plan.direct, fileUrl, altUrl, extHint);
-      else if (plan.pages.length) {
-        const resolved = await resolvePages(plan.pages, ep);
-        if (!isRunning || ep !== sessionEpoch) return;
-        if (resolved.length) queueOriginals(id, resolved, fileUrl, altUrl, extHint);
-        else if (fileUrl) queueDboFile(id, fileUrl, altUrl, extHint);
-        await sleep(getRandomDelay(120, 260));
-      } else if (fileUrl) {
-        queueDboFile(id, fileUrl, altUrl, extHint);
-      }
-      dboEpochSeen.set(id, ep);
-    }
-    if (ep === sessionEpoch && statusNote.indexOf('正在看这一页') === 0) statusNote = '';
-    refreshStat();
-  }
-  /* DBO_CRAWL_END */
 
   function requestCrawl() {
-    if (SITE.id !== 'pixiv' && SITE.id !== 'danbooru') return;
+    if (SITE.id !== 'pixiv') return;
     crawlQueued = true;
     pumpCrawl();
   }
@@ -4673,7 +3552,6 @@ async function assembleHls(playlistUrl, hooks) {
       doneIds.add(item.id);
       failedIds.delete(item.id);
       declinedFailIds.delete(item.id);
-      if (item.dboPost) finishDboOriginal(item, true);
       cachedFiles.push({
         name: folder + '/' + folder + '_' + safeName(item.id) + '.' + finalExt,
         url: finalUrl,
@@ -4688,8 +3566,7 @@ async function assembleHls(playlistUrl, hooks) {
       if (!isRunning || ep !== sessionEpoch) return;
       if ((err && err.abort) || isMemoryPaused) return;
       if (err && err.noRetry) {
-        if (item.dboPost) finishDboOriginal(item, false);
-        else failedIds.add(item.id);
+        failedIds.add(item.id);
         refreshStat();
         scheduleIdleCheck();
         return;
@@ -4705,9 +3582,6 @@ async function assembleHls(playlistUrl, hooks) {
           if (isRunning && ep === sessionEpoch && !isMemoryPaused) startConcurrentCache();
         }, wait + 40);
         retryTimers.add(t);
-      } else if (item.dboPost) {
-        finishDboOriginal(item, false);
-        refreshStat();
       } else {
         failedIds.add(item.id);
         scheduleIdleCheck();
@@ -4753,13 +3627,31 @@ async function assembleHls(playlistUrl, hooks) {
     return t;
   })();
 
-  function crc32(bytes) {
+  function asBytes(data) {
+    if (!data) return null;
+    if (data instanceof Uint8Array) return data;
+    if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    if (data instanceof ArrayBuffer) return new Uint8Array(data);
+    return null;
+  }
+
+  function yieldTick() {
+    return new Promise(function(resolve) { setTimeout(resolve, 0); });
+  }
+
+  async function crc32Yield(bytes) {
     let crc = 0xFFFFFFFF;
-    for (let i = 0; i < bytes.length; i++) crc = crcTable[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+    const table = crcTable;
+    const step = 1024 * 1024;
+    for (let i = 0; i < bytes.length; i += step) {
+      const end = Math.min(bytes.length, i + step);
+      for (let j = i; j < end; j++) crc = table[(crc ^ bytes[j]) & 0xFF] ^ (crc >>> 8);
+      if (end < bytes.length) await yieldTick();
+    }
     return (crc ^ 0xFFFFFFFF) >>> 0;
   }
 
-  function buildZipBlob(files, userName) {
+  async function buildZipBlobAsync(files, userName, onProgress) {
     const encoder = new TextEncoder();
     const parts = [];
     const centralDir = [];
@@ -4781,7 +3673,10 @@ async function assembleHls(playlistUrl, hooks) {
       name: safeName(userName) + '/_链接清单_' + SITE.id + '.txt',
       data: encoder.encode(manifestLines.join('\n'))
     });
-    allExportFiles.forEach(function(file) {
+    if (allExportFiles.length > 0xFFFF) throw new Error('文件超过 65535 个，这一版 ZIP 放不下');
+    const total = allExportFiles.length;
+    for (let fi = 0; fi < total; fi++) {
+      const file = allExportFiles[fi];
       let finalName = file.name;
       if (usedNames.has(finalName)) {
         const dotIdx = finalName.lastIndexOf('.');
@@ -4793,9 +3688,12 @@ async function assembleHls(playlistUrl, hooks) {
       }
       usedNames.add(finalName);
       const nameBytes = encoder.encode(finalName);
-      const data = file.data;
-      const crc = crc32(data);
-      const size = data.length;
+      const data = asBytes(file.data);
+      if (!data) throw new Error('有文件内容是空的，请重新抓取后再打包');
+      if (data.byteLength > 0xFFFFFFFF) throw new Error('有单个文件超过 4GB，这一版 ZIP 放不下');
+      const crc = await crc32Yield(data);
+      const size = data.byteLength;
+      if (offset + 30 + nameBytes.length + size > 0xFFFFFFFF) throw new Error('总大小超过 4GB，这一版 ZIP 放不下');
       const header = new Uint8Array(30 + nameBytes.length);
       const view = new DataView(header.buffer);
       view.setUint32(0, 0x04034b50, true);
@@ -4821,7 +3719,9 @@ async function assembleHls(playlistUrl, hooks) {
       cd.set(nameBytes, 46);
       centralDir.push(cd);
       offset += header.length + size;
-    });
+      if (onProgress) onProgress(fi + 1, total);
+      await yieldTick();
+    }
     let cdSize = 0;
     centralDir.forEach(function(cd) { parts.push(cd); cdSize += cd.length; });
     const eocd = new Uint8Array(22);
@@ -4835,37 +3735,16 @@ async function assembleHls(playlistUrl, hooks) {
     return new Blob(parts, { type: 'application/zip' });
   }
 
-  function anchorDownload(blob, filename) {
+  function triggerZipDownload(blob, filename) {
     const zipUrl = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = zipUrl;
     a.download = filename;
-    a.rel = 'noopener';
     a.style.display = 'none';
     (document.body || document.documentElement).appendChild(a);
     a.click();
     a.remove();
-    setTimeout(function() { URL.revokeObjectURL(zipUrl); }, 60000);
-    return 'anchor';
-  }
-
-  function saveZipBlob(blob, filename) {
-    const ua = navigator.userAgent || '';
-    const isiOS = /iP(hone|ad|od)/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-    if (isiOS && typeof navigator.share === 'function' && typeof navigator.canShare === 'function') {
-      try {
-        const file = new File([blob], filename, { type: 'application/zip' });
-        if (navigator.canShare({ files: [file] })) {
-          return navigator.share({ files: [file], title: filename }).then(function() {
-            return 'shared';
-          }, function(err) {
-            if (err && err.name === 'AbortError') return 'abort';
-            return anchorDownload(blob, filename);
-          });
-        }
-      } catch (e) {}
-    }
-    return Promise.resolve(anchorDownload(blob, filename));
+    setTimeout(function() { URL.revokeObjectURL(zipUrl); }, 8000);
   }
 
   function purgeAllMemory(reasonText) {
@@ -4885,13 +3764,15 @@ async function assembleHls(playlistUrl, hooks) {
     declinedFailIds.clear();
     retryCounts.clear();
     fetchedIllustIds.clear();
-    dboJobs.clear();
-    dboEpochSeen.clear();
     totalCachedBytes = 0;
     isMemoryPaused = false;
     allowOver200 = false;
     askingMemory = false;
     zipping = false;
+    zipMsgLock = false;
+    pendingZip = null;
+    const zipBtn = document.getElementById('aio-zip-btn');
+    if (zipBtn) zipBtn.textContent = '打包下载 ZIP';
     lockedUserFolder = '';
     const btn = document.getElementById('aio-toggle-btn');
     if (btn) { btn.style.background = SITE.color; btn.textContent = '▶ 开始抓取'; }
@@ -4901,11 +3782,14 @@ async function assembleHls(playlistUrl, hooks) {
   }
 
   window.addEventListener('pagehide', function() {
-    if (zipping) return;
+    if (zipping || pendingZip) return;
     purgeAllMemory();
     if (SITE.id !== 'pixiv') detachDocDrag();
   });
-  window.addEventListener('beforeunload', function() { purgeAllMemory(); });
+  window.addEventListener('beforeunload', function() {
+    if (zipping || pendingZip) return;
+    purgeAllMemory();
+  });
 
   function pointOf(e) {
     if (e.touches && e.touches[0]) return { x: e.touches[0].clientX, y: e.touches[0].clientY };
@@ -5000,11 +3884,7 @@ async function assembleHls(playlistUrl, hooks) {
         '<button id="aio-clear-btn" style="background:#f4212e;color:#fff;border:none;padding:7px 10px;border-radius:6px;font-weight:bold;cursor:pointer;">清除缓存</button>' +
       '</div>' +
       '<div id="aio-msg-text" style="color:#ffd400;font-size:11px;margin-top:6px;line-height:1.4;word-break:break-all;">' +
-        (!HLS_OK
-          ? '还没开始。点「开始抓取」之后才会识别和下载。不支持 m3u8。'
-          : (SITE.id === 'danbooru'
-            ? '还没开始。整页上每一条都会看里面的来源。原图只试 3 次，不行就改下 Danbooru 上的最高清文件。'
-            : '还没开始。点「开始抓取」之后才会识别和下载。')) +
+        '还没开始。点「开始抓取」之后才会识别和下载。' +
       '</div>';
     document.body.appendChild(box);
     const row = document.getElementById('aio-px-row');
@@ -5051,7 +3931,9 @@ async function assembleHls(playlistUrl, hooks) {
       }
     };
 
-    document.getElementById('aio-zip-btn').onclick = function() {
+    document.getElementById('aio-zip-btn').onclick = function(ev) {
+      if (ev && ev.stopPropagation) ev.stopPropagation();
+      const btn = this;
       if (zipping) return;
       if (cachedFiles.length === 0) return alert('还没有可以打包的文件，请先点「开始抓取」。');
       const unfinished = captured.size - doneIds.size - failedIds.size;
@@ -5064,31 +3946,23 @@ async function assembleHls(playlistUrl, hooks) {
       const count = cachedFiles.length;
       const sizeStr = formatMB(totalCachedBytes);
       const userName = getUserLabel();
-      setMsg('正在合成 ZIP 和链接清单（' + count + ' 个）…', '#00ba7c');
+      const filename = SITE.id + '_' + safeName(userName) + '_' + count + 'files.zip';
       zipping = true;
-      setTimeout(function() {
-        let zipBlob;
-        try {
-          zipBlob = buildZipBlob(cachedFiles, userName);
-        } catch (e) {
-          zipping = false;
-          setMsg('打包失败了，缓存还在，可以再试一次。', '#f4212e');
-          return;
-        }
-        const filename = SITE.id + '_' + safeName(userName) + '_' + count + 'files.zip';
-        saveZipBlob(zipBlob, filename).then(function(kind) {
-          zipping = false;
-          if (kind === 'abort') {
-            setMsg('没有保存。文件还在缓存里，可以再打包一次。', '#ffd400');
-            return;
-          }
-          const extra = kind === 'shared' ? '请在系统分享里选择「存储到文件」。' : '';
-          purgeAllMemory('已导出 ' + count + ' 个（' + sizeStr + '）和链接清单。' + extra);
-        }).catch(function() {
-          zipping = false;
-          setMsg('保存没有完成。缓存还在，可以再打包一次。', '#f4212e');
-        });
-      }, 80);
+      zipMsgLock = true;
+      btn.textContent = '正在打包…';
+      setMsg('正在合成 ZIP（0/' + count + '）…', '#00ba7c');
+      buildZipBlobAsync(cachedFiles, userName, function(done, total) {
+        setMsg('正在合成 ZIP（' + done + '/' + total + '）…', '#00ba7c');
+      }).then(function(zipBlob) {
+        triggerZipDownload(zipBlob, filename);
+        purgeAllMemory('已导出 ' + count + ' 个（' + sizeStr + '）和链接清单。');
+      }).catch(function(err) {
+        zipping = false;
+        zipMsgLock = false;
+        pendingZip = null;
+        btn.textContent = '打包下载 ZIP';
+        setMsg('打包失败了：' + ((err && err.message) || '请再试一次') + '。缓存还在。', '#f4212e');
+      });
     };
 
     document.getElementById('aio-clear-btn').onclick = function() {
@@ -5104,7 +3978,7 @@ async function assembleHls(playlistUrl, hooks) {
     const u = document.getElementById('aio-u-text');
     if (u) u.textContent = '[' + SITE.name + '] ' + getUserLabel();
     const msg = document.getElementById('aio-msg-text');
-    if (!msg || !isRunning) return;
+    if (!msg || !isRunning || zipMsgLock) return;
     if (isMemoryPaused) {
       msg.style.color = '#f4212e';
       msg.textContent = '已暂停：缓存超过 200MB。可以先打包；要结束请按「停止抓取」。';
@@ -5113,9 +3987,7 @@ async function assembleHls(playlistUrl, hooks) {
     const pending = captured.size - doneIds.size - failedIds.size;
     if (captured.size === 0) {
       msg.style.color = SITE.color;
-      msg.textContent = statusNote || (SITE.id === 'danbooru'
-        ? '正在看每一条里的来源。原图只试 3 次，不行就用 Danbooru 上的最高清文件。'
-        : '正在识别这一屏的图片和视频，下滑后会继续。');
+      msg.textContent = statusNote || '正在识别这一屏的图片和视频，下滑后会继续。';
       return;
     }
     if (pending > 0) {
@@ -5163,7 +4035,6 @@ async function assembleHls(playlistUrl, hooks) {
     if (isRunning && !isMemoryPaused) {
       scanAllMediaOnPage();
       if (SITE.id === 'pixiv' && pixivMode() !== 'all') requestCrawl();
-      if (SITE.id === 'danbooru') requestCrawl();
     }
   }, 1500);
 })();

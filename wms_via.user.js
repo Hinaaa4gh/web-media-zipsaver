@@ -1,11 +1,12 @@
 // ==UserScript==
 // @name         Web Media Zipper (原图与视频保存脚本 - Via版，不支持m3u8)
 // @namespace    web_media_zipsaver_via
-// @version      1.3.0
-// @description  支持 X、Bluesky、Pixiv、DeviantArt、Tumblr 的原图与视频，本地打包 ZIP。不支持 m3u8。
+// @version      1.1.0
+// @description  支持 X、Bluesky、Pixiv、DeviantArt、Tumblr 的原图与视频，本地打包 ZIP。不支持 m3u8，也不支持 Danbooru。iPhone 打包后再点一次，用系统分享保存。
 // @author       Hinaaa4gh
 // @run-at       document-end
 // @match        https://*/*
+// @include      https://*/*
 // @grant        GM_xmlhttpRequest
 // @connect      *
 // @license      GPL-2.0-only
@@ -86,6 +87,8 @@
   let askingMemory = false;
   let askingRetry = false;
   let zipping = false;
+  let zipMsgLock = false;
+  let pendingZip = null;
   let totalCachedBytes = 0;
   let sessionEpoch = 0;
   let lastPath = location.pathname + location.search;
@@ -104,10 +107,6 @@
   let dragSX = 0, dragSY = 0, dragL = 0, dragT = 0;
   let docDragBound = false;
   let hlsBusy = false;
-  let dboSticky = 'dbo_browse';
-  let dboFolder = 'Danbooru';
-  const dboJobs = new Map();
-  const dboEpochSeen = new Map();
 
   function sleep(ms) {
     return new Promise(function(resolve) { setTimeout(resolve, ms); });
@@ -209,18 +208,6 @@
       if (parts[0] && reserved.indexOf(parts[0].toLowerCase()) === -1) return 'tm_' + parts[0].toLowerCase();
       return 'tm_feed';
     }
-    if (SITE.id === 'danbooru') {
-      const tags = (new URLSearchParams(location.search).get('tags') || '').toLowerCase().replace(/\s+/g, ' ').trim();
-      const pool = p.match(/\/pools\/(\d+)/);
-      if (pool) {
-        dboSticky = 'dbo_pool_' + pool[1];
-        dboFolder = 'pool_' + pool[1];
-      } else if (tags) {
-        dboSticky = 'dbo_q_' + tags.slice(0, 140);
-        dboFolder = tags.slice(0, 60);
-      }
-      return dboSticky;
-    }
     return 'default_feed';
   }
 
@@ -271,75 +258,190 @@
       const key = getOwnerKey();
       return key.startsWith('tm_') && key !== 'tm_feed' ? safeName(key.slice(3)) : 'Tumblr_Feed';
     }
-    if (SITE.id === 'danbooru') return safeName(dboFolder || 'Danbooru');
     return 'Media_Feed';
   }
 
-  function gmDownloadBytes(url) {
-    return new Promise(function(resolve, reject) {
-      GM_xmlhttpRequest({
-        method: 'GET',
-        url: url,
-        headers: { 'Referer': refererFor(url) },
-        responseType: 'arraybuffer',
-        onload: function(res) {
-          const bytes = res.response ? new Uint8Array(res.response) : new Uint8Array(0);
-          const sniffed = sniffExt(bytes, headerValue(res.responseHeaders, 'content-type'));
-          if (res.status >= 200 && res.status < 300 && sniffed) {
-            resolve({ bytes: bytes, ext: sniffed === 'bin' ? '' : sniffed });
-          } else {
-            const err = new Error('HTTP ' + res.status);
-            err.status = res.status || 0;
-            reject(err);
-          }
-        },
-        onerror: function() { reject(new Error('网络请求失败')); },
-        onabort: function() { reject(new Error('请求已中断')); }
+  function sameSite(url) {
+    try {
+      const h = new URL(url, location.href).hostname.toLowerCase();
+      const here = location.hostname.toLowerCase();
+      return h === here || here.endsWith('.' + h) || h.endsWith('.' + here);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function binaryStringToBytes(str) {
+    const out = new Uint8Array(str.length);
+    for (let i = 0; i < str.length; i++) out[i] = str.charCodeAt(i) & 0xFF;
+    return out;
+  }
+
+  function coerceBytes(response) {
+    if (!response) return Promise.resolve(new Uint8Array(0));
+    if (response instanceof ArrayBuffer) return Promise.resolve(new Uint8Array(response));
+    if (ArrayBuffer.isView(response)) return Promise.resolve(new Uint8Array(response.buffer, response.byteOffset, response.byteLength));
+    if (typeof Blob !== 'undefined' && response instanceof Blob) {
+      if (typeof response.arrayBuffer === 'function') {
+        return response.arrayBuffer().then(function(buf) { return new Uint8Array(buf); });
+      }
+      return new Promise(function(resolve, reject) {
+        const reader = new FileReader();
+        reader.onload = function() { resolve(new Uint8Array(reader.result)); };
+        reader.onerror = function() { reject(new Error('读不到文件内容')); };
+        reader.readAsArrayBuffer(response);
+      });
+    }
+    if (typeof response === 'string') return Promise.resolve(binaryStringToBytes(response));
+    return Promise.resolve(new Uint8Array(0));
+  }
+
+  function fetchInit(url, extraHeaders) {
+    const headers = {};
+    if (extraHeaders) {
+      Object.keys(extraHeaders).forEach(function(key) {
+        if (String(key).toLowerCase() === 'referer') return;
+        headers[key] = extraHeaders[key];
+      });
+    }
+    return {
+      method: 'GET',
+      credentials: sameSite(url) ? 'include' : 'omit',
+      referrer: refererFor(url),
+      headers: headers,
+      cache: 'no-store'
+    };
+  }
+
+  function fetchBytes(url, rangeHeader) {
+    const extra = {};
+    if (rangeHeader) extra.Range = rangeHeader;
+    return fetch(url, fetchInit(url, extra)).then(function(res) {
+      const status = res.status || 0;
+      if (!(status >= 200 && status < 300)) {
+        const err = new Error('HTTP ' + status);
+        err.status = status;
+        err.http = true;
+        throw err;
+      }
+      const type = (res.headers && res.headers.get && res.headers.get('content-type')) || '';
+      return res.arrayBuffer().then(function(buf) {
+        return { bytes: new Uint8Array(buf), status: status, type: type };
       });
     });
   }
 
-  function gmDownloadRaw(url, rangeHeader) {
+  function xhrBytes(url, rangeHeader) {
     return new Promise(function(resolve, reject) {
       const headers = { 'Referer': refererFor(url) };
       if (rangeHeader) headers.Range = rangeHeader;
-      GM_xmlhttpRequest({
-        method: 'GET',
-        url: url,
-        headers: headers,
-        responseType: 'arraybuffer',
-        onload: function(res) {
-          const bytes = res.response ? new Uint8Array(res.response) : new Uint8Array(0);
-          if (res.status >= 200 && res.status < 300) resolve(bytes);
-          else {
-            const err = new Error('HTTP ' + res.status);
-            err.status = res.status || 0;
-            reject(err);
-          }
-        },
-        onerror: function() { reject(new Error('网络请求失败')); },
-        onabort: function() { reject(new Error('请求已中断')); }
-      });
+      try {
+        GM_xmlhttpRequest({
+          method: 'GET',
+          url: url,
+          headers: headers,
+          responseType: 'arraybuffer',
+          onload: function(res) {
+            coerceBytes(res.response != null ? res.response : res.responseText).then(function(bytes) {
+              const status = res.status || 0;
+              const ok = (status >= 200 && status < 300) || (status === 0 && bytes.length > 16);
+              if (!ok) {
+                const err = new Error('HTTP ' + status);
+                err.status = status;
+                err.http = true;
+                reject(err);
+                return;
+              }
+              resolve({
+                bytes: bytes,
+                status: status || 200,
+                type: headerValue(res.responseHeaders, 'content-type')
+              });
+            }, reject);
+          },
+          onerror: function() { reject(new Error('网络请求失败')); },
+          onabort: function() { reject(new Error('请求已中断')); }
+        });
+      } catch (e) {
+        reject(e);
+      }
+    });
+  }
+
+  function requestBytes(url, rangeHeader) {
+    const primary = (typeof GM_xmlhttpRequest === 'function')
+      ? xhrBytes(url, rangeHeader)
+      : Promise.reject(new Error('no gm'));
+    return primary.catch(function(err) {
+      if (err && err.http) throw err;
+      if (typeof fetch !== 'function') throw err;
+      return fetchBytes(url, rangeHeader);
+    });
+  }
+
+  function gmDownloadBytes(url) {
+    return requestBytes(url).then(function(pack) {
+      const sniffed = sniffExt(pack.bytes, pack.type);
+      if (!sniffed) {
+        const err = new Error('HTTP ' + (pack.status || 0));
+        err.status = pack.status || 0;
+        err.http = true;
+        throw err;
+      }
+      return { bytes: pack.bytes, ext: sniffed === 'bin' ? '' : sniffed };
     });
   }
 
   function gmGetText(url, headers) {
-    return new Promise(function(resolve, reject) {
-      GM_xmlhttpRequest({
-        method: 'GET',
-        url: url,
-        headers: headers || { 'Referer': refererFor(url) },
-        responseType: 'text',
-        onload: function(res) {
-          if (res.status >= 200 && res.status < 300) resolve(res.responseText || '');
-          else {
-            const err = new Error('HTTP ' + res.status);
-            err.status = res.status || 0;
-            reject(err);
-          }
-        },
-        onerror: function() { reject(new Error('网络请求失败')); }
+    const hdrs = headers || { 'Referer': refererFor(url) };
+    function viaFetch() {
+      return fetch(url, fetchInit(url, hdrs)).then(function(res) {
+        const status = res.status || 0;
+        if (!(status >= 200 && status < 300)) {
+          const err = new Error('HTTP ' + status);
+          err.status = status;
+          err.http = true;
+          throw err;
+        }
+        return res.text();
       });
+    }
+    if (typeof GM_xmlhttpRequest !== 'function') {
+      if (typeof fetch !== 'function') return Promise.reject(new Error('没有可用的下载接口'));
+      return viaFetch();
+    }
+    return new Promise(function(resolve, reject) {
+      try {
+        GM_xmlhttpRequest({
+          method: 'GET',
+          url: url,
+          headers: hdrs,
+          responseType: 'text',
+          onload: function(res) {
+            const status = res.status || 0;
+            const text = (res.responseText != null && res.responseText !== '')
+              ? res.responseText
+              : (typeof res.response === 'string' ? res.response : '');
+            const ok = (status >= 200 && status < 300) || (status === 0 && text);
+            if (!ok) {
+              const err = new Error('HTTP ' + status);
+              err.status = status;
+              err.http = true;
+              reject(err);
+              return;
+            }
+            resolve(text || '');
+          },
+          onerror: function() { reject(new Error('网络请求失败')); },
+          onabort: function() { reject(new Error('请求已中断')); }
+        });
+      } catch (e) {
+        reject(e);
+      }
+    }).catch(function(err) {
+      if (err && err.http) throw err;
+      if (typeof fetch !== 'function') throw err;
+      return viaFetch();
     });
   }
 
@@ -915,10 +1017,6 @@
 
   async function actuallyCrawl(ep, mode) {
     if (!isRunning || ep !== sessionEpoch) return;
-    if (SITE.id === 'danbooru' && typeof crawlDanbooru === 'function') {
-      await crawlDanbooru(ep);
-      return;
-    }
     if (SITE.id !== 'pixiv') return;
     if (host.startsWith('sketch.')) {
       const user = sketchUsername();
@@ -971,47 +1069,8 @@
     refreshStat();
   }
 
-  function dboFileItem(postId, fileUrl, altUrl, extHint) {
-    const extFromUrl = (String(fileUrl).split('?')[0].match(/\.([a-z0-9]+)$/i) || [])[1];
-    const ext = safeExt(extFromUrl || extHint || 'jpg');
-    let mediaType = 'photo';
-    if (ext === 'mp4' || ext === 'webm') mediaType = 'video';
-    else if (ext === 'gif') mediaType = 'gif';
-    else if (ext === 'zip') mediaType = 'ugoira';
-    const item = { id: 'dbo_' + postId, url: fileUrl, ext: ext, mediaType: mediaType, rank: 0 };
-    if (altUrl && altUrl !== fileUrl) item.fallbackUrl = altUrl;
-    return item;
-  }
-
-  function finishDboOriginal(item, ok) {
-    if (!item || !item.dboPost || item.dboSettled) return;
-    item.dboSettled = true;
-    const job = dboJobs.get(item.dboPost);
-    if (!job) {
-      if (!ok) {
-        failedIds.add(item.id);
-        scheduleIdleCheck();
-      }
-      return;
-    }
-    if (ok) job.anyOk = true;
-    job.pending = Math.max(0, (job.pending || 0) - 1);
-    if (!ok && job.pending === 0 && !job.anyOk && !job.fallbackQueued) {
-      if (job.url) {
-        job.fallbackQueued = true;
-        statusNote = '有来源原图没下到，改下 Danbooru 上的最高清文件。';
-        addFoundItems([dboFileItem(item.dboPost, job.url, job.altUrl, job.ext)]);
-        refreshStat();
-      } else {
-        failedIds.add(item.id);
-        scheduleIdleCheck();
-      }
-    }
-  }
-
-
   function requestCrawl() {
-    if (SITE.id !== 'pixiv' && SITE.id !== 'danbooru') return;
+    if (SITE.id !== 'pixiv') return;
     crawlQueued = true;
     pumpCrawl();
   }
@@ -1123,22 +1182,11 @@
       let got = null;
       let finalUrl = item.url;
       if (item.hls) {
-        if (!HLS_OK || typeof assembleHls !== 'function') {
-          const err = new Error('不支持 m3u8');
-          err.noRetry = true;
-          throw err;
-        }
-        statusNote = '正在把播放列表拼成 MP4…';
+        statusNote = '这条只有播放列表。Via 版不支持 m3u8，已跳过。';
         refreshStat();
-        const mp4 = await assembleHls(item.url, {
-          fetchText: function(url) { return gmGetText(url); },
-          fetchBytes: function(url, rangeHeader) { return gmDownloadRaw(url, rangeHeader); },
-          stopped: function() { return !isRunning || ep !== sessionEpoch || isMemoryPaused; },
-          reserve: function(extra) { considerMemoryGuard(totalCachedBytes + extra); }
-        });
-        if (statusNote === '正在把播放列表拼成 MP4…') statusNote = '';
-        if (!mp4 || !isRunning || ep !== sessionEpoch || isMemoryPaused) return;
-        got = { bytes: mp4, ext: 'mp4' };
+        const err = new Error('不支持 m3u8');
+        err.noRetry = true;
+        throw err;
       } else {
         try {
           got = await gmDownloadBytes(item.url);
@@ -1170,7 +1218,6 @@
       doneIds.add(item.id);
       failedIds.delete(item.id);
       declinedFailIds.delete(item.id);
-      if (item.dboPost) finishDboOriginal(item, true);
       cachedFiles.push({
         name: folder + '/' + folder + '_' + safeName(item.id) + '.' + finalExt,
         url: finalUrl,
@@ -1181,12 +1228,11 @@
       refreshStat();
       if (!allowOver200 && totalCachedBytes >= MAX_CACHE_BYTES) considerMemoryGuard();
     } catch (err) {
-      if (statusNote === '正在把播放列表拼成 MP4…') statusNote = '';
+      if (statusNote === '这条只有播放列表。Via 版不支持 m3u8，已跳过。') statusNote = '';
       if (!isRunning || ep !== sessionEpoch) return;
       if ((err && err.abort) || isMemoryPaused) return;
       if (err && err.noRetry) {
-        if (item.dboPost) finishDboOriginal(item, false);
-        else failedIds.add(item.id);
+        failedIds.add(item.id);
         refreshStat();
         scheduleIdleCheck();
         return;
@@ -1202,9 +1248,6 @@
           if (isRunning && ep === sessionEpoch && !isMemoryPaused) startConcurrentCache();
         }, wait + 40);
         retryTimers.add(t);
-      } else if (item.dboPost) {
-        finishDboOriginal(item, false);
-        refreshStat();
       } else {
         failedIds.add(item.id);
         scheduleIdleCheck();
@@ -1250,13 +1293,31 @@
     return t;
   })();
 
-  function crc32(bytes) {
+  function asBytes(data) {
+    if (!data) return null;
+    if (data instanceof Uint8Array) return data;
+    if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    if (data instanceof ArrayBuffer) return new Uint8Array(data);
+    return null;
+  }
+
+  function yieldTick() {
+    return new Promise(function(resolve) { setTimeout(resolve, 0); });
+  }
+
+  async function crc32Yield(bytes) {
     let crc = 0xFFFFFFFF;
-    for (let i = 0; i < bytes.length; i++) crc = crcTable[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+    const table = crcTable;
+    const step = 1024 * 1024;
+    for (let i = 0; i < bytes.length; i += step) {
+      const end = Math.min(bytes.length, i + step);
+      for (let j = i; j < end; j++) crc = table[(crc ^ bytes[j]) & 0xFF] ^ (crc >>> 8);
+      if (end < bytes.length) await yieldTick();
+    }
     return (crc ^ 0xFFFFFFFF) >>> 0;
   }
 
-  function buildZipBlob(files, userName) {
+  async function buildZipBlobAsync(files, userName, onProgress) {
     const encoder = new TextEncoder();
     const parts = [];
     const centralDir = [];
@@ -1278,7 +1339,10 @@
       name: safeName(userName) + '/_链接清单_' + SITE.id + '.txt',
       data: encoder.encode(manifestLines.join('\n'))
     });
-    allExportFiles.forEach(function(file) {
+    if (allExportFiles.length > 0xFFFF) throw new Error('文件超过 65535 个，这一版 ZIP 放不下');
+    const total = allExportFiles.length;
+    for (let fi = 0; fi < total; fi++) {
+      const file = allExportFiles[fi];
       let finalName = file.name;
       if (usedNames.has(finalName)) {
         const dotIdx = finalName.lastIndexOf('.');
@@ -1290,9 +1354,12 @@
       }
       usedNames.add(finalName);
       const nameBytes = encoder.encode(finalName);
-      const data = file.data;
-      const crc = crc32(data);
-      const size = data.length;
+      const data = asBytes(file.data);
+      if (!data) throw new Error('有文件内容是空的，请重新抓取后再打包');
+      if (data.byteLength > 0xFFFFFFFF) throw new Error('有单个文件超过 4GB，这一版 ZIP 放不下');
+      const crc = await crc32Yield(data);
+      const size = data.byteLength;
+      if (offset + 30 + nameBytes.length + size > 0xFFFFFFFF) throw new Error('总大小超过 4GB，这一版 ZIP 放不下');
       const header = new Uint8Array(30 + nameBytes.length);
       const view = new DataView(header.buffer);
       view.setUint32(0, 0x04034b50, true);
@@ -1318,7 +1385,9 @@
       cd.set(nameBytes, 46);
       centralDir.push(cd);
       offset += header.length + size;
-    });
+      if (onProgress) onProgress(fi + 1, total);
+      await yieldTick();
+    }
     let cdSize = 0;
     centralDir.forEach(function(cd) { parts.push(cd); cdSize += cd.length; });
     const eocd = new Uint8Array(22);
@@ -1332,37 +1401,44 @@
     return new Blob(parts, { type: 'application/zip' });
   }
 
-  function anchorDownload(blob, filename) {
+  function isIOSDevice() {
+    const ua = navigator.userAgent || '';
+    return /iP(hone|ad|od)/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  }
+
+  function triggerZipDownload(blob, filename) {
     const zipUrl = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = zipUrl;
     a.download = filename;
-    a.rel = 'noopener';
     a.style.display = 'none';
     (document.body || document.documentElement).appendChild(a);
     a.click();
     a.remove();
-    setTimeout(function() { URL.revokeObjectURL(zipUrl); }, 60000);
-    return 'anchor';
+    setTimeout(function() { URL.revokeObjectURL(zipUrl); }, 8000);
   }
 
-  function saveZipBlob(blob, filename) {
-    const ua = navigator.userAgent || '';
-    const isiOS = /iP(hone|ad|od)/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-    if (isiOS && typeof navigator.share === 'function' && typeof navigator.canShare === 'function') {
-      try {
-        const file = new File([blob], filename, { type: 'application/zip' });
-        if (navigator.canShare({ files: [file] })) {
-          return navigator.share({ files: [file], title: filename }).then(function() {
-            return 'shared';
-          }, function(err) {
-            if (err && err.name === 'AbortError') return 'abort';
-            return anchorDownload(blob, filename);
-          });
-        }
-      } catch (e) {}
+  function shareZipFile(blob, filename) {
+    if (!isIOSDevice() || typeof navigator.share !== 'function') return null;
+    let file;
+    try {
+      file = new File([blob], filename, { type: 'application/zip' });
+    } catch (e) {
+      return null;
     }
-    return Promise.resolve(anchorDownload(blob, filename));
+    if (typeof navigator.canShare === 'function') {
+      try {
+        if (!navigator.canShare({ files: [file] })) return null;
+      } catch (e2) {
+        return null;
+      }
+    }
+    return navigator.share({ files: [file], title: filename }).then(function() {
+      return 'shared';
+    }, function(err) {
+      if (err && err.name === 'AbortError') return 'abort';
+      throw err;
+    });
   }
 
   function purgeAllMemory(reasonText) {
@@ -1382,13 +1458,15 @@
     declinedFailIds.clear();
     retryCounts.clear();
     fetchedIllustIds.clear();
-    dboJobs.clear();
-    dboEpochSeen.clear();
     totalCachedBytes = 0;
     isMemoryPaused = false;
     allowOver200 = false;
     askingMemory = false;
     zipping = false;
+    zipMsgLock = false;
+    pendingZip = null;
+    const zipBtn = document.getElementById('aio-zip-btn');
+    if (zipBtn) zipBtn.textContent = '打包下载 ZIP';
     lockedUserFolder = '';
     const btn = document.getElementById('aio-toggle-btn');
     if (btn) { btn.style.background = SITE.color; btn.textContent = '▶ 开始抓取'; }
@@ -1398,11 +1476,14 @@
   }
 
   window.addEventListener('pagehide', function() {
-    if (zipping) return;
+    if (zipping || pendingZip) return;
     purgeAllMemory();
     if (SITE.id !== 'pixiv') detachDocDrag();
   });
-  window.addEventListener('beforeunload', function() { purgeAllMemory(); });
+  window.addEventListener('beforeunload', function() {
+    if (zipping || pendingZip) return;
+    purgeAllMemory();
+  });
 
   function pointOf(e) {
     if (e.touches && e.touches[0]) return { x: e.touches[0].clientX, y: e.touches[0].clientY };
@@ -1497,11 +1578,7 @@
         '<button id="aio-clear-btn" style="background:#f4212e;color:#fff;border:none;padding:7px 10px;border-radius:6px;font-weight:bold;cursor:pointer;">清除缓存</button>' +
       '</div>' +
       '<div id="aio-msg-text" style="color:#ffd400;font-size:11px;margin-top:6px;line-height:1.4;word-break:break-all;">' +
-        (!HLS_OK
-          ? '还没开始。点「开始抓取」之后才会识别和下载。不支持 m3u8。'
-          : (SITE.id === 'danbooru'
-            ? '还没开始。整页上每一条都会看里面的来源。原图只试 3 次，不行就改下 Danbooru 上的最高清文件。'
-            : '还没开始。点「开始抓取」之后才会识别和下载。')) +
+        '还没开始。点「开始抓取」之后才会识别和下载。不支持 m3u8，也不支持 Danbooru。' +
       '</div>';
     document.body.appendChild(box);
     const row = document.getElementById('aio-px-row');
@@ -1548,7 +1625,36 @@
       }
     };
 
-    document.getElementById('aio-zip-btn').onclick = function() {
+    document.getElementById('aio-zip-btn').onclick = function(ev) {
+      if (ev && ev.stopPropagation) ev.stopPropagation();
+      const btn = this;
+      if (pendingZip) {
+        const job = pendingZip;
+        pendingZip = null;
+        const sharing = shareZipFile(job.blob, job.filename);
+        if (!sharing) {
+          triggerZipDownload(job.blob, job.filename);
+          purgeAllMemory('已导出 ' + job.count + ' 个（' + job.sizeStr + '）和链接清单。');
+          return;
+        }
+        btn.textContent = '正在保存…';
+        zipMsgLock = true;
+        setMsg('正在打开系统分享…', '#00ba7c');
+        sharing.then(function(kind) {
+          if (kind === 'abort') {
+            pendingZip = job;
+            btn.textContent = '保存 ZIP';
+            zipMsgLock = true;
+            setMsg('没有保存。ZIP 还在，再点一次「保存 ZIP」。', '#ffd400');
+            return;
+          }
+          purgeAllMemory('已导出 ' + job.count + ' 个（' + job.sizeStr + '）和链接清单。请在系统分享里选「存储到文件」。');
+        }).catch(function() {
+          triggerZipDownload(job.blob, job.filename);
+          purgeAllMemory('已导出 ' + job.count + ' 个（' + job.sizeStr + '）和链接清单。');
+        });
+        return;
+      }
       if (zipping) return;
       if (cachedFiles.length === 0) return alert('还没有可以打包的文件，请先点「开始抓取」。');
       const unfinished = captured.size - doneIds.size - failedIds.size;
@@ -1561,31 +1667,31 @@
       const count = cachedFiles.length;
       const sizeStr = formatMB(totalCachedBytes);
       const userName = getUserLabel();
-      setMsg('正在合成 ZIP 和链接清单（' + count + ' 个）…', '#00ba7c');
+      const filename = SITE.id + '_' + safeName(userName) + '_' + count + 'files.zip';
       zipping = true;
-      setTimeout(function() {
-        let zipBlob;
-        try {
-          zipBlob = buildZipBlob(cachedFiles, userName);
-        } catch (e) {
-          zipping = false;
-          setMsg('打包失败了，缓存还在，可以再试一次。', '#f4212e');
+      zipMsgLock = true;
+      btn.textContent = '正在打包…';
+      setMsg('正在合成 ZIP（0/' + count + '）…', '#00ba7c');
+      buildZipBlobAsync(cachedFiles, userName, function(done, total) {
+        setMsg('正在合成 ZIP（' + done + '/' + total + '）…', '#00ba7c');
+      }).then(function(zipBlob) {
+        zipping = false;
+        if (isIOSDevice()) {
+          pendingZip = { blob: zipBlob, filename: filename, count: count, sizeStr: sizeStr };
+          btn.textContent = '保存 ZIP';
+          zipMsgLock = true;
+          setMsg('ZIP 已合成。再点一次「保存 ZIP」，在系统分享里选「存储到文件」。', '#00ba7c');
           return;
         }
-        const filename = SITE.id + '_' + safeName(userName) + '_' + count + 'files.zip';
-        saveZipBlob(zipBlob, filename).then(function(kind) {
-          zipping = false;
-          if (kind === 'abort') {
-            setMsg('没有保存。文件还在缓存里，可以再打包一次。', '#ffd400');
-            return;
-          }
-          const extra = kind === 'shared' ? '请在系统分享里选择「存储到文件」。' : '';
-          purgeAllMemory('已导出 ' + count + ' 个（' + sizeStr + '）和链接清单。' + extra);
-        }).catch(function() {
-          zipping = false;
-          setMsg('保存没有完成。缓存还在，可以再打包一次。', '#f4212e');
-        });
-      }, 80);
+        triggerZipDownload(zipBlob, filename);
+        purgeAllMemory('已导出 ' + count + ' 个（' + sizeStr + '）和链接清单。');
+      }).catch(function(err) {
+        zipping = false;
+        zipMsgLock = false;
+        pendingZip = null;
+        btn.textContent = '打包下载 ZIP';
+        setMsg('打包失败了：' + ((err && err.message) || '请再试一次') + '。缓存还在。', '#f4212e');
+      });
     };
 
     document.getElementById('aio-clear-btn').onclick = function() {
@@ -1601,7 +1707,7 @@
     const u = document.getElementById('aio-u-text');
     if (u) u.textContent = '[' + SITE.name + '] ' + getUserLabel();
     const msg = document.getElementById('aio-msg-text');
-    if (!msg || !isRunning) return;
+    if (!msg || !isRunning || zipMsgLock) return;
     if (isMemoryPaused) {
       msg.style.color = '#f4212e';
       msg.textContent = '已暂停：缓存超过 200MB。可以先打包；要结束请按「停止抓取」。';
@@ -1610,9 +1716,7 @@
     const pending = captured.size - doneIds.size - failedIds.size;
     if (captured.size === 0) {
       msg.style.color = SITE.color;
-      msg.textContent = statusNote || (SITE.id === 'danbooru'
-        ? '正在看每一条里的来源。原图只试 3 次，不行就用 Danbooru 上的最高清文件。'
-        : '正在识别这一屏的图片和视频，下滑后会继续。');
+      msg.textContent = statusNote || '正在识别这一屏的图片和视频，下滑后会继续。';
       return;
     }
     if (pending > 0) {
@@ -1660,7 +1764,6 @@
     if (isRunning && !isMemoryPaused) {
       scanAllMediaOnPage();
       if (SITE.id === 'pixiv' && pixivMode() !== 'all') requestCrawl();
-      if (SITE.id === 'danbooru') requestCrawl();
     }
   }, 1500);
 })();
