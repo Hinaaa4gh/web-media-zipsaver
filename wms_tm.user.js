@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Web Media Zipper (原图与视频保存脚本 - 油猴版)
 // @namespace    web_media_zipsaver_tm
-// @version      1.1.0
+// @version      1.3.0
 // @description  支持 X、Bluesky、Pixiv、DeviantArt、Tumblr、Danbooru。X 和 Bluesky 的 H.264 播放列表会在本地拼成 MP4。Danbooru 整页会逐条看来源，原图最多试 3 次
 // @author       Hinaaa4gh
 // @run-at       document-end
@@ -106,9 +106,6 @@
   let askingMemory = false;
   let askingRetry = false;
   let zipping = false;
-  let zipMsgLock = false;
-  let pendingZip = null;
-  let zipObjectUrl = '';
   let totalCachedBytes = 0;
   let sessionEpoch = 0;
   let lastPath = location.pathname + location.search;
@@ -4352,7 +4349,7 @@ async function assembleHls(playlistUrl, hooks) {
       try {
         absorbPostJson(await getJson('/posts.json?limit=' + chunk.length + '&tags=' + encodeURIComponent('id:' + chunk.join(',')), { 'Accept': 'application/json' }), into);
       } catch (e) {}
-      if (i + 40 < missing.length) await sleep(getRandomDelay(60, 100));
+      if (i + 40 < missing.length) await sleep(getRandomDelay(160, 320));
     }
     return into;
   }
@@ -4473,7 +4470,7 @@ async function assembleHls(playlistUrl, hooks) {
         part.forEach(function(item) { found.push(item); });
         if (found.length) break;
       } catch (e) {}
-      if (i + 1 < list.length) await sleep(getRandomDelay(60, 100));
+      if (i + 1 < list.length) await sleep(getRandomDelay(180, 360));
     }
     return dedupeMedia(found).slice(0, 48);
   }
@@ -4489,7 +4486,6 @@ async function assembleHls(playlistUrl, hooks) {
     let records = new Map();
     try { records = await fetchDanbooruRecords(todo); } catch (e) { records = new Map(); }
     if (!isRunning || ep !== sessionEpoch) return;
-    const pageJobs = [];
     for (let i = 0; i < todo.length; i++) {
       if (!isRunning || ep !== sessionEpoch || isMemoryPaused) return;
       const id = todo[i];
@@ -4500,35 +4496,18 @@ async function assembleHls(playlistUrl, hooks) {
       const plan = decideDanbooruKind(urls, parseExternalMedia);
       const fileUrl = (rec && rec.file_url) || plan.file;
       const altUrl = (alt && alt !== fileUrl) ? alt : '';
-      if (plan.direct.length) {
-        queueOriginals(id, plan.direct, fileUrl, altUrl, extHint);
-        dboEpochSeen.set(id, ep);
-      } else if (plan.pages.length) {
-        pageJobs.push({ id: id, pages: plan.pages, fileUrl: fileUrl, altUrl: altUrl, extHint: extHint });
+      if (plan.direct.length) queueOriginals(id, plan.direct, fileUrl, altUrl, extHint);
+      else if (plan.pages.length) {
+        const resolved = await resolvePages(plan.pages, ep);
+        if (!isRunning || ep !== sessionEpoch) return;
+        if (resolved.length) queueOriginals(id, resolved, fileUrl, altUrl, extHint);
+        else if (fileUrl) queueDboFile(id, fileUrl, altUrl, extHint);
+        await sleep(getRandomDelay(120, 260));
       } else if (fileUrl) {
         queueDboFile(id, fileUrl, altUrl, extHint);
-        dboEpochSeen.set(id, ep);
-      } else {
-        dboEpochSeen.set(id, ep);
       }
+      dboEpochSeen.set(id, ep);
     }
-    let cursor = 0;
-    async function takePageJob() {
-      while (cursor < pageJobs.length) {
-        if (!isRunning || ep !== sessionEpoch || isMemoryPaused) return;
-        const job = pageJobs[cursor++];
-        let resolved = [];
-        try { resolved = await resolvePages(job.pages, ep); } catch (e) { resolved = []; }
-        if (!isRunning || ep !== sessionEpoch) return;
-        if (resolved.length) queueOriginals(job.id, resolved, job.fileUrl, job.altUrl, job.extHint);
-        else if (job.fileUrl) queueDboFile(job.id, job.fileUrl, job.altUrl, job.extHint);
-        dboEpochSeen.set(job.id, ep);
-      }
-    }
-    const resolveSlots = Math.min(4, pageJobs.length);
-    const resolveTasks = [];
-    for (let s = 0; s < resolveSlots; s++) resolveTasks.push(takePageJob());
-    await Promise.all(resolveTasks);
     if (ep === sessionEpoch && statusNote.indexOf('正在看这一页') === 0) statusNote = '';
     refreshStat();
   }
@@ -4604,14 +4583,10 @@ async function assembleHls(playlistUrl, hooks) {
     }
   }
 
-  function downloadSlots() {
-    return SITE.id === 'danbooru' ? 6 : 3;
-  }
-
   function startConcurrentCache() {
     if (!isRunning || isMemoryPaused) return;
     const now = Date.now();
-    while (activeWorkers < downloadSlots()) {
+    while (activeWorkers < 3) {
       let nextItem = null;
       for (const item of captured.values()) {
         if (!doneIds.has(item.id) && !inFlightIds.has(item.id) && !failedIds.has(item.id) && now >= (item.nextRetry || 0)) {
@@ -4636,7 +4611,7 @@ async function assembleHls(playlistUrl, hooks) {
             retryTimers.delete(t);
             startConcurrentCache();
             scheduleIdleCheck();
-          }, SITE.id === 'danbooru' ? getRandomDelay(60, 100) : 120);
+          }, 120);
           retryTimers.add(t);
         } else {
           scheduleIdleCheck();
@@ -4778,31 +4753,13 @@ async function assembleHls(playlistUrl, hooks) {
     return t;
   })();
 
-  function asBytes(data) {
-    if (!data) return null;
-    if (data instanceof Uint8Array) return data;
-    if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-    if (data instanceof ArrayBuffer) return new Uint8Array(data);
-    return null;
-  }
-
-  function yieldTick() {
-    return new Promise(function(resolve) { setTimeout(resolve, 0); });
-  }
-
-  async function crc32Yield(bytes) {
+  function crc32(bytes) {
     let crc = 0xFFFFFFFF;
-    const table = crcTable;
-    const step = 1024 * 1024;
-    for (let i = 0; i < bytes.length; i += step) {
-      const end = Math.min(bytes.length, i + step);
-      for (let j = i; j < end; j++) crc = table[(crc ^ bytes[j]) & 0xFF] ^ (crc >>> 8);
-      if (end < bytes.length) await yieldTick();
-    }
+    for (let i = 0; i < bytes.length; i++) crc = crcTable[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
     return (crc ^ 0xFFFFFFFF) >>> 0;
   }
 
-  async function buildZipBlobAsync(files, userName, onProgress) {
+  function buildZipBlob(files, userName) {
     const encoder = new TextEncoder();
     const parts = [];
     const centralDir = [];
@@ -4824,10 +4781,7 @@ async function assembleHls(playlistUrl, hooks) {
       name: safeName(userName) + '/_链接清单_' + SITE.id + '.txt',
       data: encoder.encode(manifestLines.join('\n'))
     });
-    if (allExportFiles.length > 0xFFFF) throw new Error('文件超过 65535 个，这一版 ZIP 放不下');
-    const total = allExportFiles.length;
-    for (let fi = 0; fi < total; fi++) {
-      const file = allExportFiles[fi];
+    allExportFiles.forEach(function(file) {
       let finalName = file.name;
       if (usedNames.has(finalName)) {
         const dotIdx = finalName.lastIndexOf('.');
@@ -4839,12 +4793,9 @@ async function assembleHls(playlistUrl, hooks) {
       }
       usedNames.add(finalName);
       const nameBytes = encoder.encode(finalName);
-      const data = asBytes(file.data);
-      if (!data) throw new Error('有文件内容是空的，请重新抓取后再打包');
-      if (data.byteLength > 0xFFFFFFFF) throw new Error('有单个文件超过 4GB，这一版 ZIP 放不下');
-      const crc = await crc32Yield(data);
-      const size = data.byteLength;
-      if (offset + 30 + nameBytes.length + size > 0xFFFFFFFF) throw new Error('总大小超过 4GB，这一版 ZIP 放不下');
+      const data = file.data;
+      const crc = crc32(data);
+      const size = data.length;
       const header = new Uint8Array(30 + nameBytes.length);
       const view = new DataView(header.buffer);
       view.setUint32(0, 0x04034b50, true);
@@ -4870,9 +4821,7 @@ async function assembleHls(playlistUrl, hooks) {
       cd.set(nameBytes, 46);
       centralDir.push(cd);
       offset += header.length + size;
-      if (onProgress) onProgress(fi + 1, total);
-      await yieldTick();
-    }
+    });
     let cdSize = 0;
     centralDir.forEach(function(cd) { parts.push(cd); cdSize += cd.length; });
     const eocd = new Uint8Array(22);
@@ -4886,16 +4835,37 @@ async function assembleHls(playlistUrl, hooks) {
     return new Blob(parts, { type: 'application/zip' });
   }
 
-  function triggerZipDownload(blob, filename) {
+  function anchorDownload(blob, filename) {
     const zipUrl = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = zipUrl;
     a.download = filename;
+    a.rel = 'noopener';
     a.style.display = 'none';
     (document.body || document.documentElement).appendChild(a);
     a.click();
     a.remove();
-    setTimeout(function() { URL.revokeObjectURL(zipUrl); }, 8000);
+    setTimeout(function() { URL.revokeObjectURL(zipUrl); }, 60000);
+    return 'anchor';
+  }
+
+  function saveZipBlob(blob, filename) {
+    const ua = navigator.userAgent || '';
+    const isiOS = /iP(hone|ad|od)/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    if (isiOS && typeof navigator.share === 'function' && typeof navigator.canShare === 'function') {
+      try {
+        const file = new File([blob], filename, { type: 'application/zip' });
+        if (navigator.canShare({ files: [file] })) {
+          return navigator.share({ files: [file], title: filename }).then(function() {
+            return 'shared';
+          }, function(err) {
+            if (err && err.name === 'AbortError') return 'abort';
+            return anchorDownload(blob, filename);
+          });
+        }
+      } catch (e) {}
+    }
+    return Promise.resolve(anchorDownload(blob, filename));
   }
 
   function purgeAllMemory(reasonText) {
@@ -4922,15 +4892,6 @@ async function assembleHls(playlistUrl, hooks) {
     allowOver200 = false;
     askingMemory = false;
     zipping = false;
-    zipMsgLock = false;
-    pendingZip = null;
-    if (zipObjectUrl) {
-      const oldUrl = zipObjectUrl;
-      zipObjectUrl = '';
-      setTimeout(function() { try { URL.revokeObjectURL(oldUrl); } catch (e) {} }, 8000);
-    }
-    const zipBtn = document.getElementById('aio-zip-btn');
-    if (zipBtn) zipBtn.textContent = '打包下载 ZIP';
     lockedUserFolder = '';
     const btn = document.getElementById('aio-toggle-btn');
     if (btn) { btn.style.background = SITE.color; btn.textContent = '▶ 开始抓取'; }
@@ -4940,14 +4901,11 @@ async function assembleHls(playlistUrl, hooks) {
   }
 
   window.addEventListener('pagehide', function() {
-    if (zipping || pendingZip) return;
+    if (zipping) return;
     purgeAllMemory();
     if (SITE.id !== 'pixiv') detachDocDrag();
   });
-  window.addEventListener('beforeunload', function() {
-    if (zipping || pendingZip) return;
-    purgeAllMemory();
-  });
+  window.addEventListener('beforeunload', function() { purgeAllMemory(); });
 
   function pointOf(e) {
     if (e.touches && e.touches[0]) return { x: e.touches[0].clientX, y: e.touches[0].clientY };
@@ -5093,9 +5051,7 @@ async function assembleHls(playlistUrl, hooks) {
       }
     };
 
-    document.getElementById('aio-zip-btn').onclick = function(ev) {
-      if (ev && ev.stopPropagation) ev.stopPropagation();
-      const btn = this;
+    document.getElementById('aio-zip-btn').onclick = function() {
       if (zipping) return;
       if (cachedFiles.length === 0) return alert('还没有可以打包的文件，请先点「开始抓取」。');
       const unfinished = captured.size - doneIds.size - failedIds.size;
@@ -5108,23 +5064,31 @@ async function assembleHls(playlistUrl, hooks) {
       const count = cachedFiles.length;
       const sizeStr = formatMB(totalCachedBytes);
       const userName = getUserLabel();
-      const filename = SITE.id + '_' + safeName(userName) + '_' + count + 'files.zip';
+      setMsg('正在合成 ZIP 和链接清单（' + count + ' 个）…', '#00ba7c');
       zipping = true;
-      zipMsgLock = true;
-      btn.textContent = '正在打包…';
-      setMsg('正在合成 ZIP（0/' + count + '）…', '#00ba7c');
-      buildZipBlobAsync(cachedFiles, userName, function(done, total) {
-        setMsg('正在合成 ZIP（' + done + '/' + total + '）…', '#00ba7c');
-      }).then(function(zipBlob) {
-        triggerZipDownload(zipBlob, filename);
-        purgeAllMemory('已导出 ' + count + ' 个（' + sizeStr + '）和链接清单。');
-      }).catch(function(err) {
-        zipping = false;
-        zipMsgLock = false;
-        pendingZip = null;
-        btn.textContent = '打包下载 ZIP';
-        setMsg('打包失败了：' + ((err && err.message) || '请再试一次') + '。缓存还在。', '#f4212e');
-      });
+      setTimeout(function() {
+        let zipBlob;
+        try {
+          zipBlob = buildZipBlob(cachedFiles, userName);
+        } catch (e) {
+          zipping = false;
+          setMsg('打包失败了，缓存还在，可以再试一次。', '#f4212e');
+          return;
+        }
+        const filename = SITE.id + '_' + safeName(userName) + '_' + count + 'files.zip';
+        saveZipBlob(zipBlob, filename).then(function(kind) {
+          zipping = false;
+          if (kind === 'abort') {
+            setMsg('没有保存。文件还在缓存里，可以再打包一次。', '#ffd400');
+            return;
+          }
+          const extra = kind === 'shared' ? '请在系统分享里选择「存储到文件」。' : '';
+          purgeAllMemory('已导出 ' + count + ' 个（' + sizeStr + '）和链接清单。' + extra);
+        }).catch(function() {
+          zipping = false;
+          setMsg('保存没有完成。缓存还在，可以再打包一次。', '#f4212e');
+        });
+      }, 80);
     };
 
     document.getElementById('aio-clear-btn').onclick = function() {
@@ -5140,7 +5104,7 @@ async function assembleHls(playlistUrl, hooks) {
     const u = document.getElementById('aio-u-text');
     if (u) u.textContent = '[' + SITE.name + '] ' + getUserLabel();
     const msg = document.getElementById('aio-msg-text');
-    if (!msg || !isRunning || zipMsgLock) return;
+    if (!msg || !isRunning) return;
     if (isMemoryPaused) {
       msg.style.color = '#f4212e';
       msg.textContent = '已暂停：缓存超过 200MB。可以先打包；要结束请按「停止抓取」。';
