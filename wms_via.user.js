@@ -1,5 +1,5 @@
 // ==UserScript==
-// @name         Web Media Zipper (原图与视频保存脚本 - Via版，不支持m3u8)
+// @name         Web Media Zipsaver (原图与视频保存脚本 - Via版，不支持m3u8)
 // @namespace    web_media_zipsaver_via
 // @version      1.1.2
 // @description  支持 X、Bluesky、Pixiv、DeviantArt、Tumblr 的原图与视频，本地打包 ZIP。不支持 m3u8，也不支持 Danbooru。iPhone 打包后再点一次，用系统分享保存。
