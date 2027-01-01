@@ -1,5 +1,5 @@
 // ==UserScript==
-// @name         Web Media Zipper (原图与视频保存脚本 - 油猴版)
+// @name         Web Media Zipsaver (原图与视频保存脚本 - 油猴版)
 // @namespace    web_media_zipsaver_tm
 // @version      1.1.1
 // @description  支持 X、Bluesky、Pixiv、DeviantArt、Tumblr。X 和 Bluesky 的 H.264 播放列表会在本地拼成 MP4
